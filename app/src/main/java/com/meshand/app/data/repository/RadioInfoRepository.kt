@@ -79,6 +79,7 @@ class RadioInfoRepository(client: MeshtasticClient, scope: CoroutineScope) {
     }
 
     private companion object {
-        const val POLL_MS = 2 * 60_000L
+        // Local BLE read from our own radio (zero LoRa airtime), matching OsmAnd's 30 s HUD refresh.
+        const val POLL_MS = 30_000L
     }
 }

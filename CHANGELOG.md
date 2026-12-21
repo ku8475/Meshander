@@ -4,6 +4,16 @@ What changed in each MeshAnd version. The section for a version becomes the desc
 [GitHub Release](https://github.com/mategogiberidze/MeshAnd/releases), so write it for people
 using the app, not for developers.
 
+## 0.4.2
+
+Live 2m30s tracker count and channel utilization (ChUtil %) directly in OsmAnd's map HUD.
+
+### New
+
+- **Combined OsmAnd HUD widget (`Meshander team`).** Shows how many tracker tags have been heard or sent a GPS update within the last **2 min 30 s** out of all known tags (e.g. `28/30`), with live channel utilization underneath (e.g. `Ch 18%`).
+- **Optional dedicated ChUtil widget (`Meshander ChUtil`).** Shows channel busy `%` and your own `Tx %` airtime, tapping opens Meshander.
+- **30-second local telemetry polling.** Refreshes `ChUtil %` and `Tx %` from your base station over BLE every 30 s (zero LoRa airtime).
+
 ## 0.4.1
 
 Simpler boundary setup from OsmAnd, telemetry speed/track fusion for the predictive cone, and Fast connect for radios that stall in Stage 2 (50%).

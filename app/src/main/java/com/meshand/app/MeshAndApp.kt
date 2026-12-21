@@ -60,6 +60,7 @@ class AppGraph(app: Application) {
         scope.launch { trails.trails.collect(osmAnd::updateTrails) }
         scope.launch { settings.showOwnRadioOnMap.collect(osmAnd::setShowOwnRadio) }
         scope.launch { pins.pins.collect(osmAnd::updatePins) }
+        scope.launch { radioInfo.info.collect(osmAnd::updateRadioInfo) }
         scope.launch { geofence.boundary.collect(osmAnd::updateGeofenceBoundary) }
         scope.launch { geofence.activeFans.collect(osmAnd::updateFans) }
         osmAnd.onRemovePin = pins::remove

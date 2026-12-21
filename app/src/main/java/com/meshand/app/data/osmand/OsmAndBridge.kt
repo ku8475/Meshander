@@ -16,7 +16,9 @@ import com.meshand.app.domain.model.MeshNode
 import kotlin.math.roundToInt
 import com.meshand.app.domain.model.OsmAndStatus
 import com.meshand.app.domain.model.Pin
+import com.meshand.app.domain.model.RadioInfo
 import com.meshand.app.domain.model.TrailPoint
+import com.meshand.app.MainActivity
 import com.meshand.app.ui.team.TeamActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -112,6 +114,9 @@ class OsmAndBridge(context: Context) {
 
     /** Shared pins, drawn on their own layer. */
     @Volatile private var latestPins: List<Pin> = emptyList()
+
+    /** Connected radio info (ChUtil %, Tx airtime %) for the OsmAnd HUD widgets. */
+    @Volatile private var latestRadioInfo: RadioInfo? = null
 
     /** Active geofence boundary and predictive fans rendered via GPX. */
     @Volatile private var latestBoundary: GeofenceBoundary? = null
@@ -265,6 +270,7 @@ class OsmAndBridge(context: Context) {
                 svc?.removeMapLayer(RemoveMapLayerParams(LAYER_ID))
                 svc?.removeMapLayer(RemoveMapLayerParams(PINS_LAYER_ID))
                 svc?.removeMapWidget(RemoveMapWidgetParams(WIDGET_ID))
+                svc?.removeMapWidget(RemoveMapWidgetParams(WIDGET_CHUTIL_ID))
                 svc?.setNavDrawerItems(SetNavDrawerItemsParams(appContext.packageName, emptyList()))
                 if (menuCallbackId != NO_CALLBACK) {
                     svc?.removeContextMenuButtons(RemoveContextMenuButtonsParams(MENU_BUTTONS_ID, menuCallbackId))
@@ -311,6 +317,11 @@ class OsmAndBridge(context: Context) {
 
     fun updatePins(pins: List<Pin>) {
         latestPins = pins
+        if (packageName != null) syncRequests.trySend(Unit)
+    }
+
+    fun updateRadioInfo(info: RadioInfo?) {
+        latestRadioInfo = info
         if (packageName != null) syncRequests.trySend(Unit)
     }
 
@@ -487,7 +498,7 @@ class OsmAndBridge(context: Context) {
             }
             if (newIds != sentPointIds) Log.i(TAG, "Layer synced: ${specs.size} node(s) on the OsmAnd map")
             sentPointIds = newIds
-            pushTeamEntryPoints(svc, nodes)
+            pushTeamEntryPoints(svc, nodes, now)
             registerMenuButtons(svc)
             syncTrails(svc, nodes)
             syncPins(svc, nodes)
@@ -505,16 +516,16 @@ class OsmAndBridge(context: Context) {
      * opening [TeamActivity]. Like layers, OsmAnd keeps them in memory only, so they're re-added
      * when an update fails. Runs on [binderDispatcher].
      */
-    private fun pushTeamEntryPoints(svc: IOsmAndAidlInterface, nodes: List<MeshNode>) {
-        val members = nodes.count { !it.isOwnNode }
+    private fun pushTeamEntryPoints(svc: IOsmAndAidlInterface, nodes: List<MeshNode>, now: Instant) {
+        val teamSpec = OsmAndMapper.teamWidgetSpec(nodes, latestRadioInfo, now)
         val widget = AMapWidget(
             WIDGET_ID,
             TEAM_ICON, // menu icon (OsmAnd drawable name)
-            "Meshtastic team", // title in OsmAnd's widget settings
+            "Meshander team", // title in OsmAnd's widget settings
             TEAM_ICON, // widget icon, day
             TEAM_ICON, // widget icon, night
-            members.toString(),
-            "team",
+            teamSpec.text,
+            teamSpec.description,
             WIDGET_ORDER,
             teamIntent(),
         )
@@ -522,8 +533,24 @@ class OsmAndBridge(context: Context) {
             val added = svc.addMapWidget(AddMapWidgetParams(widget))
             Log.i(TAG, "Team widget added: $added")
         }
+        val chUtilSpec = OsmAndMapper.chUtilWidgetSpec(latestRadioInfo)
+        val chUtilWidget = AMapWidget(
+            WIDGET_CHUTIL_ID,
+            TEAM_ICON,
+            "Meshander ChUtil",
+            TEAM_ICON,
+            TEAM_ICON,
+            chUtilSpec.text,
+            chUtilSpec.description,
+            WIDGET_ORDER + 1,
+            radioIntent(),
+        )
+        if (!svc.updateMapWidget(UpdateMapWidgetParams(chUtilWidget))) {
+            val added = svc.addMapWidget(AddMapWidgetParams(chUtilWidget))
+            Log.i(TAG, "ChUtil widget added: $added")
+        }
         if (!navDrawerRegistered) {
-            val item = NavDrawerItem("Meshtastic team", TeamActivity.DEEP_LINK, TEAM_ICON)
+            val item = NavDrawerItem("Meshander team", TeamActivity.DEEP_LINK, TEAM_ICON)
             navDrawerRegistered = svc.setNavDrawerItems(SetNavDrawerItemsParams(appContext.packageName, listOf(item)))
             Log.i(TAG, "Team menu item registered: $navDrawerRegistered")
         }
@@ -786,6 +813,9 @@ class OsmAndBridge(context: Context) {
     private fun teamIntent() = Intent(appContext, TeamActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
+    private fun radioIntent() = Intent(appContext, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
     /** A pin as an OsmAnd image point, drawn with [PinIconProvider]'s icon in the sender's colour. */
     private fun pinPoint(pin: Pin, nodes: List<MeshNode>, now: Instant): AMapPoint {
         val spec = OsmAndMapper.pinSpec(pin, nodes.firstOrNull { it.id == pin.fromNodeId }, now)
@@ -814,6 +844,7 @@ class OsmAndBridge(context: Context) {
         const val LAYER_Z_ORDER = 5.5f
 
         const val WIDGET_ID = "meshand_team"
+        const val WIDGET_CHUTIL_ID = "meshand_chutil"
         const val WIDGET_ORDER = 100
 
         /** OsmAnd built-in drawable (OsmAnd/res/drawable/ic_action_group2.xml, present in 5.4). */

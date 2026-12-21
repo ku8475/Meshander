@@ -5,11 +5,13 @@ import com.meshand.app.domain.NodeColors
 import com.meshand.app.domain.PositionAge
 import com.meshand.app.domain.model.MeshNode
 import com.meshand.app.domain.model.Pin
+import com.meshand.app.domain.model.RadioInfo
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Everything OsmAnd needs to draw one node, in plain Kotlin types so it can be unit-tested
@@ -34,12 +36,17 @@ data class MapPointSpec(
     val stale: Boolean,
 )
 
+data class WidgetSpec(val text: String, val description: String)
+
 object OsmAndMapper {
     /**
      * Nodes not heard from for this long are drawn greyed out. One hour matches the firmware's
      * minimum position interval on the default public channel, so idle teammates don't flicker.
      */
     val STALE_AFTER: Duration = Duration.ofMinutes(60)
+
+    /** 2 minutes + 30 seconds buffer for multi-hop packets to path back. */
+    val FRESH_TAG_WINDOW: Duration = Duration.ofSeconds(150)
 
     private val timeFormat = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
     private val dateTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
@@ -111,6 +118,30 @@ object OsmAndMapper {
 
     fun isStale(lastSeen: Instant?, now: Instant): Boolean =
         lastSeen == null || Duration.between(lastSeen, now) > STALE_AFTER
+
+    /** True if a non-own tracker tag was heard or reported a GPS position within [window]. */
+    fun isFreshTag(node: MeshNode, now: Instant, window: Duration = FRESH_TAG_WINDOW): Boolean {
+        if (node.isOwnNode) return false
+        val latest = listOfNotNull(node.lastSeen, node.positionReportedAt, PositionAge.updatedAt(node, now))
+            .maxOrNull() ?: return false
+        return !Duration.between(latest, now).minus(window).isPositive
+    }
+
+    /** Main OsmAnd team widget: `"28/30"` live tags (last 2m30s) + `"Ch 18%"` channel utilization. */
+    fun teamWidgetSpec(nodes: List<MeshNode>, radioInfo: RadioInfo?, now: Instant): WidgetSpec {
+        val members = nodes.filter { !it.isOwnNode }
+        val fresh = members.count { isFreshTag(it, now) }
+        val text = if (members.isEmpty()) "0" else "$fresh/${members.size}"
+        val desc = radioInfo?.channelUtilization?.let { "Ch ${it.roundToInt()}%" } ?: "live"
+        return WidgetSpec(text, desc)
+    }
+
+    /** Dedicated OsmAnd ChUtil widget: `"18%"` + `"Tx 3%"` (or `"ChUtil"`). */
+    fun chUtilWidgetSpec(radioInfo: RadioInfo?): WidgetSpec {
+        val text = radioInfo?.channelUtilization?.let { "${it.roundToInt()}%" } ?: "--"
+        val desc = radioInfo?.airUtilTx?.let { "Tx ${it.roundToInt()}%" } ?: "ChUtil"
+        return WidgetSpec(text, desc)
+    }
 
     private fun formatTime(time: Instant, now: Instant, zone: ZoneId): String {
         val local = time.atZone(zone)

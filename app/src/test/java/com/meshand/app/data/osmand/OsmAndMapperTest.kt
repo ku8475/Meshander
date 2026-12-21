@@ -3,6 +3,7 @@ package com.meshand.app.data.osmand
 import com.meshand.app.domain.NodeColors
 import com.meshand.app.domain.model.MeshNode
 import com.meshand.app.domain.model.Pin
+import com.meshand.app.domain.model.RadioInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -93,5 +94,44 @@ class OsmAndMapperTest {
         assertEquals("Pin from Giorgi · 11:50:00", spec.typeName)
         assertEquals(NodeColors.colorFor(node()), spec.color)
         assertEquals("Pin from you · 11:50:00", OsmAndMapper.pinSpec(pin.copy(mine = true), null, now, utc).typeName)
+    }
+
+    @Test
+    fun `isFreshTag checks 2m30s window and excludes own node`() {
+        assertTrue(OsmAndMapper.isFreshTag(node(lastSeen = now.minusSeconds(150)), now))
+        assertFalse(OsmAndMapper.isFreshTag(node(lastSeen = now.minusSeconds(151)), now))
+        assertFalse(OsmAndMapper.isFreshTag(node(lastSeen = now, own = true), now))
+        assertTrue(
+            OsmAndMapper.isFreshTag(
+                node(lastSeen = now.minusSeconds(300)).copy(positionReportedAt = now.minusSeconds(120)),
+                now,
+            ),
+        )
+    }
+
+    @Test
+    fun `teamWidgetSpec and chUtilWidgetSpec format live counts and utilization`() {
+        val emptySpec = OsmAndMapper.teamWidgetSpec(emptyList(), null, now)
+        assertEquals("0", emptySpec.text)
+        assertEquals("live", emptySpec.description)
+
+        val nodes = listOf(
+            node(lastSeen = now.minusSeconds(30)).copy(id = 1L),
+            node(lastSeen = now.minusSeconds(145)).copy(id = 2L),
+            node(lastSeen = now.minusSeconds(200)).copy(id = 3L),
+            node(lastSeen = now, own = true).copy(id = 4L),
+        )
+        val radioInfo = RadioInfo(channelUtilization = 17.6f, airUtilTx = 2.8f)
+        val teamSpec = OsmAndMapper.teamWidgetSpec(nodes, radioInfo, now)
+        assertEquals("2/3", teamSpec.text)
+        assertEquals("Ch 18%", teamSpec.description)
+
+        val chSpec = OsmAndMapper.chUtilWidgetSpec(radioInfo)
+        assertEquals("18%", chSpec.text)
+        assertEquals("Tx 3%", chSpec.description)
+
+        val noRadio = OsmAndMapper.chUtilWidgetSpec(null)
+        assertEquals("--", noRadio.text)
+        assertEquals("ChUtil", noRadio.description)
     }
 }
