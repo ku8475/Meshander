@@ -110,6 +110,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val glideBufferMeters: StateFlow<Int> = graph.settings.glideBufferMeters
     val takeoffSpeedMps: StateFlow<Int> = graph.settings.takeoffSpeedMps
     val skipNodeDb: StateFlow<Boolean> = graph.settings.skipNodeDb
+    val autoShowTrails: StateFlow<Boolean> = graph.settings.autoShowTrails
 
     /** Every known node, also those not heard for 24 h (names for old conversations). */
     val allNodes: StateFlow<List<MeshNode>> = repository.nodes
@@ -199,6 +200,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSilenceAlertMinutes(minutes: Int) = graph.settings.setSilenceAlertMinutes(minutes)
 
     fun setTrailMinutes(minutes: Int) = graph.settings.setTrailMinutes(minutes)
+
+    fun setAutoShowTrails(enabled: Boolean) = graph.settings.setAutoShowTrails(enabled)
 
     fun resetAllTrails() = graph.trails.reset(null)
 

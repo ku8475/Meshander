@@ -4,6 +4,15 @@ What changed in each MeshAnd version. The section for a version becomes the desc
 [GitHub Release](https://github.com/mategogiberidze/MeshAnd/releases), so write it for people
 using the app, not for developers.
 
+## 0.4.3
+
+Progressive predictive-cone narrowing and automatic breadcrumb tracks for all tags.
+
+### New
+
+- **Automatic breadcrumb trails (ON by default).** Draws coloured breadcrumb tracks in OsmAnd for every tag as soon as it has 2+ positions. Toggle anytime in **Settings → Trails → Show all tag trails automatically**. Individual trails can still be hidden or reset from the Team list or OsmAnd point menu.
+- **Progressive cone narrowing.** Search cone now tightens as outside-fix confidence grows: **1 fix (telemetry): `±35°` → 2 fixes: `±25°` → 3+ steady fixes: `±15°`** (still widens up to `±60°` on turns, slow flight, or speed changes).
+
 ## 0.4.2
 
 Live 2m30s tracker count and channel utilization (ChUtil %) directly in OsmAnd's map HUD.

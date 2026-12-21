@@ -58,6 +58,7 @@ class AppGraph(app: Application) {
         // OsmAnd only gets teammates heard within the last 24 h (plus our own radio).
         scope.launch { repository.activeNodes.collect(osmAnd::updateNodes) }
         scope.launch { trails.trails.collect(osmAnd::updateTrails) }
+        scope.launch { settings.autoShowTrails.collect(osmAnd::setAutoShowTrails) }
         scope.launch { settings.showOwnRadioOnMap.collect(osmAnd::setShowOwnRadio) }
         scope.launch { pins.pins.collect(osmAnd::updatePins) }
         scope.launch { radioInfo.info.collect(osmAnd::updateRadioInfo) }

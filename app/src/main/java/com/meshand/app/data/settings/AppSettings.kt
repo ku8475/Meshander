@@ -85,6 +85,15 @@ class AppSettings(context: Context) {
         _trailMinutes.value = minutes
     }
 
+    /** Automatically draw breadcrumb trails in OsmAnd for every tag with 2+ positions. */
+    private val _autoShowTrails = MutableStateFlow(prefs.getBoolean(KEY_AUTO_SHOW_TRAILS, true))
+    val autoShowTrails: StateFlow<Boolean> = _autoShowTrails.asStateFlow()
+
+    fun setAutoShowTrails(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_SHOW_TRAILS, enabled).apply()
+        _autoShowTrails.value = enabled
+    }
+
     /** Light, dark, or follow the phone. */
     private val _themeMode = MutableStateFlow(
         ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME_MODE, null) } ?: ThemeMode.SYSTEM,
@@ -187,6 +196,7 @@ class AppSettings(context: Context) {
         const val DEFAULT_TRAIL_MINUTES = 60
         val TRAIL_MINUTE_OPTIONS = listOf(30, 60, 180, 360)
         private const val KEY_TRAIL_MINUTES = "trail_minutes"
+        private const val KEY_AUTO_SHOW_TRAILS = "auto_show_trails"
         private const val KEY_SHOW_OWN_RADIO = "show_own_radio_on_map"
         private const val KEY_USE_PHONE_GPS = "use_phone_gps"
 

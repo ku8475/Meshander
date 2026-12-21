@@ -27,7 +27,8 @@ object PredictiveFanEngine {
     private const val WEIGHT_PREVIOUS = 0.3
     private const val BLEND_POS_WEIGHT = 0.65
     private const val BLEND_TEL_WEIGHT = 0.35
-    private const val BASE_HALF_ANGLE_DEG = 18.0
+    private const val TWO_FIX_BASE_HALF_ANGLE_DEG = 25.0
+    private const val THREE_FIX_BASE_HALF_ANGLE_DEG = 15.0
     private const val MIN_HALF_ANGLE_DEG = 15.0
     private const val MAX_HALF_ANGLE_DEG = 60.0
     private const val SINGLE_FIX_MIN_HALF_ANGLE_DEG = 35.0
@@ -50,7 +51,7 @@ object PredictiveFanEngine {
         val speedRatioDelta: Double
         val apexFix: PositionFix
         val apexTime: Instant
-        val singleFixTelemetryCone: Boolean
+        val fixCount: Int
 
         if (timedRecent.size >= 2) {
             // Case 1: 2–3 outside fixes with strictly increasing GPS fixTime.
@@ -66,6 +67,7 @@ object PredictiveFanEngine {
                 headingDeltaDeg = 0.0
                 lastDispMeters = d12
                 speedRatioDelta = 0.0
+                fixCount = 2
             } else {
                 val p1 = timedRecent[0]
                 val p2 = timedRecent[1]
@@ -85,6 +87,7 @@ object PredictiveFanEngine {
                 lastDispMeters = d23
                 val maxLegSpeed = max(v1, v2)
                 speedRatioDelta = if (maxLegSpeed > 0.1) abs(v2 - v1) / maxLegSpeed else 0.0
+                fixCount = 3
             }
             val vTel = telemetrySpeedOf(timedRecent)
             speedMps = if (vTel != null && vPos >= config.minDirectionalSpeedMps) {
@@ -94,7 +97,6 @@ object PredictiveFanEngine {
             }
             apexFix = timedRecent.last()
             apexTime = apexFix.fixTime!!
-            singleFixTelemetryCone = false
         } else {
             val distinctRecent = deduplicateByPosition(outsideFixes).takeLast(3)
             val vTel = telemetrySpeedOf(distinctRecent)
@@ -113,6 +115,7 @@ object PredictiveFanEngine {
                     }
                     headingDeltaDeg = 0.0
                     speedRatioDelta = 0.0
+                    fixCount = 2
                 } else {
                     val p1 = distinctRecent[0]
                     val p2 = distinctRecent[1]
@@ -129,11 +132,11 @@ object PredictiveFanEngine {
                         headingDeltaDeg = 0.0
                     }
                     speedRatioDelta = 0.0
+                    fixCount = 3
                 }
                 speedMps = vTel
                 apexFix = distinctRecent.last()
                 apexTime = apexFix.fixTime ?: apexFix.receivedAt
-                singleFixTelemetryCone = false
             } else {
                 // Case 3: Single outside fix with telemetry ground speed AND ground track.
                 val latest = outsideFixes.lastOrNull() ?: return null
@@ -147,11 +150,11 @@ object PredictiveFanEngine {
                 speedRatioDelta = 0.0
                 apexFix = latest
                 apexTime = latest.fixTime ?: latest.receivedAt
-                singleFixTelemetryCone = true
+                fixCount = 1
             }
         }
 
-        val shape = if (singleFixTelemetryCone) {
+        val shape = if (fixCount == 1) {
             val slowExtra = if (speedMps < 8.0) {
                 ((8.0 - speedMps) / 7.0).coerceIn(0.0, 1.0) * 20.0
             } else {
@@ -163,6 +166,7 @@ object PredictiveFanEngine {
         } else if (bearingDeg == null || lastDispMeters < config.jitterFloorMeters || speedMps < config.minDirectionalSpeedMps) {
             FanShape.Circle
         } else {
+            val baseHalfAngle = if (fixCount == 2) TWO_FIX_BASE_HALF_ANGLE_DEG else THREE_FIX_BASE_HALF_ANGLE_DEG
             val turnExtra = if (headingDeltaDeg > 15.0) {
                 ((headingDeltaDeg - 15.0) / 45.0).coerceIn(0.0, 1.0) * 32.0
             } else {
@@ -178,7 +182,7 @@ object PredictiveFanEngine {
             } else {
                 0.0
             }
-            val halfAngle = (BASE_HALF_ANGLE_DEG + turnExtra + slowExtra + speedVarExtra)
+            val halfAngle = (baseHalfAngle + turnExtra + slowExtra + speedVarExtra)
                 .coerceIn(MIN_HALF_ANGLE_DEG, MAX_HALF_ANGLE_DEG)
             FanShape.Cone(bearingDeg, halfAngle)
         }

@@ -49,6 +49,8 @@ fun SettingsScreen(
     onSilenceAlertMinutesChange: (Int) -> Unit,
     trailMinutes: Int,
     onTrailMinutesChange: (Int) -> Unit,
+    autoShowTrails: Boolean,
+    onAutoShowTrailsChange: (Boolean) -> Unit,
     onResetTrails: () -> Unit,
     savedDataBytes: Long,
     onClearSavedData: () -> Unit,
@@ -172,7 +174,13 @@ fun SettingsScreen(
         }
         item {
             SectionCard(title = "Trails") {
-                HintText("How much of each teammate's path to keep. Show a trail from the Team list, or with \"Trail\" when you tap someone on the OsmAnd map.")
+                SwitchRow(
+                    title = "Show all tag trails automatically",
+                    subtitle = "Draws breadcrumb tracks in OsmAnd for every tag as soon as it has 2+ positions.",
+                    checked = autoShowTrails,
+                    onCheckedChange = onAutoShowTrailsChange,
+                )
+                HintText("How much of each tag's path to keep. You can still toggle or reset individual trails from the Team list or OsmAnd point menu.")
                 ChoiceRow(AppSettings.TRAIL_MINUTE_OPTIONS, trailMinutes, ::minutesLabel, onTrailMinutesChange)
                 OutlinedButton(onClick = onResetTrails) { Text("Reset all trails") }
             }

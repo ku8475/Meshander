@@ -108,6 +108,9 @@ class OsmAndBridge(context: Context) {
     val shownTrails: StateFlow<Set<Long>> = _shownTrails.asStateFlow()
 
     @Volatile private var latestTrails: Map<Long, List<TrailPoint>> = emptyMap()
+    @Volatile private var autoShowTrails = true
+    private val manuallyShownTrails = HashSet<Long>()
+    private val manuallyHiddenTrails = HashSet<Long>()
 
     /** Your own radio is hidden from the map unless switched on (mostly useful for debugging). */
     @Volatile private var showOwnRadio = false
@@ -299,6 +302,8 @@ class OsmAndBridge(context: Context) {
         unbind()
         service = null
         packageName = null
+        manuallyShownTrails.clear()
+        manuallyHiddenTrails.clear()
         _shownTrails.value = emptySet()
         _status.value = OsmAndStatus.Off
     }
@@ -306,12 +311,14 @@ class OsmAndBridge(context: Context) {
     /** Called with every node-list change; pushed to OsmAnd at most once per [MIN_PUSH_INTERVAL]. */
     fun updateNodes(nodes: List<MeshNode>) {
         latestNodes = nodes
+        refreshShownTrails()
         if (packageName != null) syncRequests.trySend(Unit)
     }
 
     /** Latest trails from the recorder; shown trails are re-imported when they grow. */
     fun updateTrails(trails: Map<Long, List<TrailPoint>>) {
         latestTrails = trails
+        refreshShownTrails()
         if (packageName != null && _shownTrails.value.isNotEmpty()) syncRequests.trySend(Unit)
     }
 
@@ -337,19 +344,44 @@ class OsmAndBridge(context: Context) {
 
     fun setShowOwnRadio(show: Boolean) {
         showOwnRadio = show
+        refreshShownTrails()
+        if (packageName != null) syncRequests.trySend(Unit)
+    }
+
+    fun setAutoShowTrails(enabled: Boolean) {
+        autoShowTrails = enabled
+        if (enabled) manuallyHiddenTrails.clear()
+        refreshShownTrails()
         if (packageName != null) syncRequests.trySend(Unit)
     }
 
     fun showTrail(nodeId: Long) {
         Log.i(TAG, "Show trail !%08x".format(nodeId))
-        _shownTrails.update { it + nodeId }
+        manuallyShownTrails.add(nodeId)
+        manuallyHiddenTrails.remove(nodeId)
+        refreshShownTrails()
         syncRequests.trySend(Unit)
     }
 
     fun hideTrail(nodeId: Long) {
         Log.i(TAG, "Hide trail !%08x".format(nodeId))
-        _shownTrails.update { it - nodeId }
+        manuallyShownTrails.remove(nodeId)
+        if (autoShowTrails) manuallyHiddenTrails.add(nodeId)
+        refreshShownTrails()
         syncRequests.trySend(Unit)
+    }
+
+    private fun refreshShownTrails() {
+        _shownTrails.value = if (autoShowTrails) {
+            val autoIds = latestTrails
+                .filter { (id, pts) ->
+                    pts.size >= 2 && (showOwnRadio || latestNodes.none { it.id == id && it.isOwnNode })
+                }
+                .keys
+            (autoIds + manuallyShownTrails) - manuallyHiddenTrails
+        } else {
+            HashSet(manuallyShownTrails)
+        }
     }
 
     fun toggleTrail(nodeId: Long) {

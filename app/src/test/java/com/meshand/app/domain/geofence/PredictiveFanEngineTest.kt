@@ -36,7 +36,7 @@ class PredictiveFanEngineTest {
         assertEquals(20.0, fan.groundSpeedMps, 0.2)
         val cone = fan.shape as FanShape.Cone
         assertEquals(90.0, cone.bearingDegrees, 0.5)
-        assertTrue(cone.halfAngleDegrees in 15.0..20.0)
+        assertTrue("Expected 2-fix cone ~25°, got ${cone.halfAngleDegrees}", cone.halfAngleDegrees in 24.0..26.0)
         assertEquals(20.0 * 590.0 + 250.0, fan.maxRadiusMeters, 150.0)
     }
 
@@ -164,5 +164,26 @@ class PredictiveFanEngineTest {
         val cone = fan.shape as FanShape.Cone
         assertEquals(270.0, cone.bearingDegrees, 0.1)
         assertTrue("Expected wider single-fix cone >= 35°, got ${cone.halfAngleDegrees}", cone.halfAngleDegrees >= 35.0)
+    }
+
+    @Test
+    fun `cone narrows progressively from 1 fix to 2 fixes to 3 steady fixes`() {
+        val endurance = FlightEnduranceTracker(defaultEnduranceSeconds = 600L)
+        endurance.manualLaunch(nodeId, t0)
+        val p1 = Geo.destinationPoint(40.0, -105.0, 90.0, 0.0)
+        val p2 = Geo.destinationPoint(p1.latitude, p1.longitude, 90.0, 200.0)
+        val p3 = Geo.destinationPoint(p2.latitude, p2.longitude, 90.0, 200.0)
+        val f1 = PositionFix(nodeId, p1.latitude, p1.longitude, null, t0, t0, groundSpeedMps = 20.0, groundTrackDeg = 90.0)
+        val f2 = PositionFix(nodeId, p2.latitude, p2.longitude, null, t0.plusSeconds(10), t0.plusSeconds(10), groundSpeedMps = 20.0, groundTrackDeg = 90.0)
+        val f3 = PositionFix(nodeId, p3.latitude, p3.longitude, null, t0.plusSeconds(20), t0.plusSeconds(20), groundSpeedMps = 20.0, groundTrackDeg = 90.0)
+
+        val cone1 = PredictiveFanEngine.compute(nodeId, listOf(f1), endurance, t0)!!.shape as FanShape.Cone
+        val cone2 = PredictiveFanEngine.compute(nodeId, listOf(f1, f2), endurance, t0.plusSeconds(10))!!.shape as FanShape.Cone
+        val cone3 = PredictiveFanEngine.compute(nodeId, listOf(f1, f2, f3), endurance, t0.plusSeconds(20))!!.shape as FanShape.Cone
+
+        assertEquals(35.0, cone1.halfAngleDegrees, 0.1)
+        assertEquals(25.0, cone2.halfAngleDegrees, 0.1)
+        assertEquals(15.0, cone3.halfAngleDegrees, 0.1)
+        assertTrue(cone1.halfAngleDegrees > cone2.halfAngleDegrees && cone2.halfAngleDegrees > cone3.halfAngleDegrees)
     }
 }

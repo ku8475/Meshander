@@ -222,6 +222,7 @@ class MainActivity : ComponentActivity() {
                 val glideBufferMeters by viewModel.glideBufferMeters.collectAsStateWithLifecycle()
                 val takeoffSpeedMps by viewModel.takeoffSpeedMps.collectAsStateWithLifecycle()
                 val skipNodeDb by viewModel.skipNodeDb.collectAsStateWithLifecycle()
+                val autoShowTrails by viewModel.autoShowTrails.collectAsStateWithLifecycle()
                 val breachedCount = geofenceStates.values.count { it.zoneState == GeofenceZoneState.OUTSIDE }
                 val ownPosition = state.nodes.firstOrNull { it.isOwnNode && it.hasPosition }?.let { LatLon(it.latitude!!, it.longitude!!) }
                 var tab by rememberSaveable { mutableStateOf(Tab.Radio) }
@@ -397,6 +398,8 @@ class MainActivity : ComponentActivity() {
                                 onSilenceAlertMinutesChange = viewModel::setSilenceAlertMinutes,
                                 trailMinutes = state.trailMinutes,
                                 onTrailMinutesChange = viewModel::setTrailMinutes,
+                                autoShowTrails = autoShowTrails,
+                                onAutoShowTrailsChange = viewModel::setAutoShowTrails,
                                 onResetTrails = viewModel::resetAllTrails,
                                 savedDataBytes = state.savedDataBytes,
                                 onClearSavedData = viewModel::clearSavedData,
