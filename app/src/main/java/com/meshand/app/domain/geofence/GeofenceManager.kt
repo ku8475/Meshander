@@ -117,20 +117,23 @@ class GeofenceManager(
         return GeofenceUpdateResult(next, breachEvent = null, returnedInside = false)
     }
 
-    /** Computes `(bearingDeg, speedMps)` strictly using GPS [PositionFix.fixTime]. */
+    /** Computes `(bearingDeg, speedMps)` strictly using GPS [PositionFix.fixTime], falling back to telemetry. */
     private fun computeVector(previous: PositionFix?, current: PositionFix): Pair<Double?, Double?> {
-        if (previous == null) return null to null
-        val t1 = previous.fixTime ?: return null to null
-        val t2 = current.fixTime ?: return null to null
-        val dtSec = Duration.between(t1, t2).toMillis() / 1000.0
-        if (dtSec <= 0.0) return null to null
-        val dist = Geo.distanceMeters(previous.latitude, previous.longitude, current.latitude, current.longitude)
-        val bearing = if (dist > 0.0) {
-            Geo.bearingDegrees(previous.latitude, previous.longitude, current.latitude, current.longitude)
-        } else {
-            null
+        var legBearing: Double? = null
+        var legSpeed: Double? = null
+        val t1 = previous?.fixTime
+        val t2 = current.fixTime
+        if (previous != null && t1 != null && t2 != null) {
+            val dtSec = Duration.between(t1, t2).toMillis() / 1000.0
+            if (dtSec > 0.0) {
+                val dist = Geo.distanceMeters(previous.latitude, previous.longitude, current.latitude, current.longitude)
+                if (dist > 0.0) {
+                    legBearing = Geo.bearingDegrees(previous.latitude, previous.longitude, current.latitude, current.longitude)
+                }
+                legSpeed = dist / dtSec
+            }
         }
-        return bearing to (dist / dtSec)
+        return (legBearing ?: current.groundTrackDeg) to (legSpeed ?: current.groundSpeedMps)
     }
 
     companion object {

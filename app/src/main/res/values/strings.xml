@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Meshander</string>
     <string name="share_pin_label">Meshander pin</string>
+    <string name="share_geofence_label">Meshander geofence</string>
 </resources>

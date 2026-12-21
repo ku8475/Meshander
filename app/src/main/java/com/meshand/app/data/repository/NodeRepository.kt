@@ -134,6 +134,8 @@ class NodeRepository(
                             altitude = update.altitude,
                             fixTime = fixTime,
                             receivedAt = update.heardAt,
+                            groundSpeedMps = update.groundSpeedMps,
+                            groundTrackDeg = update.groundTrackDeg,
                         ),
                     )
                 } else if (packet.decoded?.portnum == PortNum.POSITION_APP) {

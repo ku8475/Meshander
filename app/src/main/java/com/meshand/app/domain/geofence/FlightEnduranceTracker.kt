@@ -37,19 +37,37 @@ class FlightEnduranceTracker(
         perTagEnduranceSeconds[nodeId] ?: defaultEnduranceSeconds
 
     /**
-     * Ingests a position fix. Speed-based auto-launch is evaluated ONLY when both previous and
-     * current fixes carry GPS [PositionFix.fixTime] with positive elapsed duration.
+     * Ingests a position fix. Auto-launch triggers when either:
+     *  - telemetry [PositionFix.groundSpeedMps] meets [takeoffSpeedThresholdMps], OR
+     *  - speed derived strictly from GPS [PositionFix.fixTime] meets [takeoffSpeedThresholdMps].
+     * Never derives speed from [PositionFix.receivedAt].
      */
     fun onFix(fix: PositionFix) {
-        val fixTime = fix.fixTime ?: return
         val current = timers[fix.nodeId] ?: TagTimer()
-        val prev = current.lastTimedFix
-        if (prev != null && prev.fixTime != null && !fixTime.isAfter(prev.fixTime)) {
+        var launchTime = current.launchTime
+        var autoTriggered = current.autoTriggered
+
+        if (launchTime == null && fix.groundSpeedMps != null && fix.groundSpeedMps >= takeoffSpeedThresholdMps) {
+            launchTime = fix.fixTime ?: fix.receivedAt
+            autoTriggered = true
+        }
+
+        val fixTime = fix.fixTime
+        if (fixTime == null) {
+            if (launchTime != current.launchTime) {
+                timers[fix.nodeId] = current.copy(launchTime = launchTime, autoTriggered = autoTriggered)
+            }
             return
         }
 
-        var launchTime = current.launchTime
-        var autoTriggered = current.autoTriggered
+        val prev = current.lastTimedFix
+        if (prev != null && prev.fixTime != null && !fixTime.isAfter(prev.fixTime)) {
+            if (launchTime != current.launchTime) {
+                timers[fix.nodeId] = current.copy(launchTime = launchTime, autoTriggered = autoTriggered)
+            }
+            return
+        }
+
         if (launchTime == null && prev?.fixTime != null) {
             val dtSec = Duration.between(prev.fixTime, fixTime).toMillis() / 1000.0
             if (dtSec > 0.0) {

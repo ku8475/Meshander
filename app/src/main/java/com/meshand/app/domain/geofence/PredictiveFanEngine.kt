@@ -25,9 +25,13 @@ data class FanConfig(
 object PredictiveFanEngine {
     private const val WEIGHT_NEWEST = 0.7
     private const val WEIGHT_PREVIOUS = 0.3
+    private const val BLEND_POS_WEIGHT = 0.65
+    private const val BLEND_TEL_WEIGHT = 0.35
     private const val BASE_HALF_ANGLE_DEG = 18.0
     private const val MIN_HALF_ANGLE_DEG = 15.0
     private const val MAX_HALF_ANGLE_DEG = 60.0
+    private const val SINGLE_FIX_MIN_HALF_ANGLE_DEG = 35.0
+    private const val SINGLE_FIX_MAX_HALF_ANGLE_DEG = 55.0
     private const val MAX_BAND_CLEARANCE_METERS = 20.0
 
     fun compute(
@@ -37,48 +41,126 @@ object PredictiveFanEngine {
         now: Instant,
         config: FanConfig = FanConfig(),
     ): PredictiveFan? {
-        val recent = deduplicateByFixTime(outsideFixes).takeLast(3)
-        if (recent.size < 2) return null
+        val timedRecent = deduplicateByFixTime(outsideFixes).takeLast(3)
 
         val speedMps: Double
-        val bearingDeg: Double
+        val bearingDeg: Double?
         val headingDeltaDeg: Double
         val lastDispMeters: Double
         val speedRatioDelta: Double
+        val apexFix: PositionFix
+        val apexTime: Instant
+        val singleFixTelemetryCone: Boolean
 
-        if (recent.size == 2) {
-            val p1 = recent[0]
-            val p2 = recent[1]
-            val dt12 = elapsedSeconds(p1.fixTime!!, p2.fixTime!!)
-            if (dt12 <= 0.0) return null
-            val d12 = Geo.distanceMeters(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
-            speedMps = d12 / dt12
-            bearingDeg = Geo.bearingDegrees(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
-            headingDeltaDeg = 0.0
-            lastDispMeters = d12
-            speedRatioDelta = 0.0
+        if (timedRecent.size >= 2) {
+            // Case 1: 2–3 outside fixes with strictly increasing GPS fixTime.
+            val vPos: Double
+            if (timedRecent.size == 2) {
+                val p1 = timedRecent[0]
+                val p2 = timedRecent[1]
+                val dt12 = elapsedSeconds(p1.fixTime!!, p2.fixTime!!)
+                if (dt12 <= 0.0) return null
+                val d12 = Geo.distanceMeters(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+                vPos = d12 / dt12
+                bearingDeg = Geo.bearingDegrees(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+                headingDeltaDeg = 0.0
+                lastDispMeters = d12
+                speedRatioDelta = 0.0
+            } else {
+                val p1 = timedRecent[0]
+                val p2 = timedRecent[1]
+                val p3 = timedRecent[2]
+                val dt12 = elapsedSeconds(p1.fixTime!!, p2.fixTime!!)
+                val dt23 = elapsedSeconds(p2.fixTime, p3.fixTime!!)
+                if (dt12 <= 0.0 || dt23 <= 0.0) return null
+                val d12 = Geo.distanceMeters(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+                val d23 = Geo.distanceMeters(p2.latitude, p2.longitude, p3.latitude, p3.longitude)
+                val v1 = d12 / dt12
+                val v2 = d23 / dt23
+                val b1 = Geo.bearingDegrees(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+                val b2 = Geo.bearingDegrees(p2.latitude, p2.longitude, p3.latitude, p3.longitude)
+                vPos = WEIGHT_NEWEST * v2 + WEIGHT_PREVIOUS * v1
+                bearingDeg = Geo.weightedBearingDegrees(b2, WEIGHT_NEWEST, b1, WEIGHT_PREVIOUS)
+                headingDeltaDeg = abs(Geo.shortestAngleDeltaDegrees(b1, b2))
+                lastDispMeters = d23
+                val maxLegSpeed = max(v1, v2)
+                speedRatioDelta = if (maxLegSpeed > 0.1) abs(v2 - v1) / maxLegSpeed else 0.0
+            }
+            val vTel = telemetrySpeedOf(timedRecent)
+            speedMps = if (vTel != null && vPos >= config.minDirectionalSpeedMps) {
+                BLEND_POS_WEIGHT * vPos + BLEND_TEL_WEIGHT * vTel
+            } else {
+                vPos
+            }
+            apexFix = timedRecent.last()
+            apexTime = apexFix.fixTime!!
+            singleFixTelemetryCone = false
         } else {
-            val p1 = recent[0]
-            val p2 = recent[1]
-            val p3 = recent[2]
-            val dt12 = elapsedSeconds(p1.fixTime!!, p2.fixTime!!)
-            val dt23 = elapsedSeconds(p2.fixTime, p3.fixTime!!)
-            if (dt12 <= 0.0 || dt23 <= 0.0) return null
-            val d12 = Geo.distanceMeters(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
-            val d23 = Geo.distanceMeters(p2.latitude, p2.longitude, p3.latitude, p3.longitude)
-            val v1 = d12 / dt12
-            val v2 = d23 / dt23
-            val b1 = Geo.bearingDegrees(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
-            val b2 = Geo.bearingDegrees(p2.latitude, p2.longitude, p3.latitude, p3.longitude)
-            speedMps = WEIGHT_NEWEST * v2 + WEIGHT_PREVIOUS * v1
-            bearingDeg = Geo.weightedBearingDegrees(b2, WEIGHT_NEWEST, b1, WEIGHT_PREVIOUS)
-            headingDeltaDeg = abs(Geo.shortestAngleDeltaDegrees(b1, b2))
-            lastDispMeters = d23
-            val maxLegSpeed = max(v1, v2)
-            speedRatioDelta = if (maxLegSpeed > 0.1) abs(v2 - v1) / maxLegSpeed else 0.0
+            val distinctRecent = deduplicateByPosition(outsideFixes).takeLast(3)
+            val vTel = telemetrySpeedOf(distinctRecent)
+            if (distinctRecent.size >= 2 && vTel != null) {
+                // Case 2: 2–3 outside fixes without valid fixTime, but carrying telemetry speed.
+                // Bearing comes from coordinates; speed comes strictly from telemetry (never receivedAt).
+                if (distinctRecent.size == 2) {
+                    val p1 = distinctRecent[0]
+                    val p2 = distinctRecent[1]
+                    val d12 = Geo.distanceMeters(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+                    lastDispMeters = d12
+                    bearingDeg = if (d12 >= config.jitterFloorMeters) {
+                        Geo.bearingDegrees(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+                    } else {
+                        p2.groundTrackDeg ?: p1.groundTrackDeg
+                    }
+                    headingDeltaDeg = 0.0
+                    speedRatioDelta = 0.0
+                } else {
+                    val p1 = distinctRecent[0]
+                    val p2 = distinctRecent[1]
+                    val p3 = distinctRecent[2]
+                    val d23 = Geo.distanceMeters(p2.latitude, p2.longitude, p3.latitude, p3.longitude)
+                    lastDispMeters = d23
+                    if (d23 >= config.jitterFloorMeters) {
+                        val b1 = Geo.bearingDegrees(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+                        val b2 = Geo.bearingDegrees(p2.latitude, p2.longitude, p3.latitude, p3.longitude)
+                        bearingDeg = Geo.weightedBearingDegrees(b2, WEIGHT_NEWEST, b1, WEIGHT_PREVIOUS)
+                        headingDeltaDeg = abs(Geo.shortestAngleDeltaDegrees(b1, b2))
+                    } else {
+                        bearingDeg = p3.groundTrackDeg ?: p2.groundTrackDeg
+                        headingDeltaDeg = 0.0
+                    }
+                    speedRatioDelta = 0.0
+                }
+                speedMps = vTel
+                apexFix = distinctRecent.last()
+                apexTime = apexFix.fixTime ?: apexFix.receivedAt
+                singleFixTelemetryCone = false
+            } else {
+                // Case 3: Single outside fix with telemetry ground speed AND ground track.
+                val latest = outsideFixes.lastOrNull() ?: return null
+                val latestSpeed = latest.groundSpeedMps ?: return null
+                val latestTrack = latest.groundTrackDeg ?: return null
+                if (latestSpeed < config.minDirectionalSpeedMps) return null
+                speedMps = latestSpeed
+                bearingDeg = latestTrack
+                headingDeltaDeg = 0.0
+                lastDispMeters = config.jitterFloorMeters
+                speedRatioDelta = 0.0
+                apexFix = latest
+                apexTime = latest.fixTime ?: latest.receivedAt
+                singleFixTelemetryCone = true
+            }
         }
 
-        val shape = if (lastDispMeters < config.jitterFloorMeters || speedMps < config.minDirectionalSpeedMps) {
+        val shape = if (singleFixTelemetryCone) {
+            val slowExtra = if (speedMps < 8.0) {
+                ((8.0 - speedMps) / 7.0).coerceIn(0.0, 1.0) * 20.0
+            } else {
+                0.0
+            }
+            val halfAngle = (SINGLE_FIX_MIN_HALF_ANGLE_DEG + slowExtra)
+                .coerceIn(SINGLE_FIX_MIN_HALF_ANGLE_DEG, SINGLE_FIX_MAX_HALF_ANGLE_DEG)
+            FanShape.Cone(bearingDeg!!, halfAngle)
+        } else if (bearingDeg == null || lastDispMeters < config.jitterFloorMeters || speedMps < config.minDirectionalSpeedMps) {
             FanShape.Circle
         } else {
             val turnExtra = if (headingDeltaDeg > 15.0) {
@@ -101,8 +183,6 @@ object PredictiveFanEngine {
             FanShape.Cone(bearingDeg, halfAngle)
         }
 
-        val apexFix = recent.last()
-        val apexTime = apexFix.fixTime!!
         // Anchor R_max to remaining endurance at the apex fix time so it remains stable between packets.
         val tRemFromFix = endurance.remainingSeconds(nodeId, apexTime)
         val tRemAtNow = endurance.remainingSeconds(nodeId, now)
@@ -144,6 +224,29 @@ object PredictiveFanEngine {
             isFrozen = isFrozen,
             tofBands = tofBands,
         )
+    }
+
+    private fun telemetrySpeedOf(fixes: List<PositionFix>): Double? {
+        val speeds = fixes.mapNotNull { it.groundSpeedMps }
+        return when (speeds.size) {
+            0 -> null
+            1 -> speeds.last()
+            else -> WEIGHT_NEWEST * speeds.last() + WEIGHT_PREVIOUS * speeds[speeds.size - 2]
+        }
+    }
+
+    private fun deduplicateByPosition(fixes: List<PositionFix>): List<PositionFix> {
+        val result = ArrayList<PositionFix>(fixes.size)
+        for (fix in fixes) {
+            val last = result.lastOrNull()
+            if (last == null || fix.latitude != last.latitude || fix.longitude != last.longitude) {
+                result.add(fix)
+            } else {
+                // Keep the latest fix at the same coordinates so fresher telemetry is retained.
+                result[result.lastIndex] = fix
+            }
+        }
+        return result
     }
 
     private fun deduplicateByFixTime(fixes: List<PositionFix>): List<PositionFix> {

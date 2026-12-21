@@ -109,6 +109,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val defaultEnduranceMinutes: StateFlow<Int> = graph.settings.defaultEnduranceMinutes
     val glideBufferMeters: StateFlow<Int> = graph.settings.glideBufferMeters
     val takeoffSpeedMps: StateFlow<Int> = graph.settings.takeoffSpeedMps
+    val skipNodeDb: StateFlow<Boolean> = graph.settings.skipNodeDb
 
     /** Every known node, also those not heard for 24 h (names for old conversations). */
     val allNodes: StateFlow<List<MeshNode>> = repository.nodes
@@ -236,6 +237,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setCircleGeofence(name: String, lat: Double, lon: Double, radiusMeters: Double) =
         graph.geofence.setCircleBoundary(name, LatLon(lat, lon), radiusMeters)
 
+    fun setSquareGeofence(name: String, lat: Double, lon: Double, halfSideMeters: Double) =
+        graph.geofence.setSquareBoundary(name, LatLon(lat, lon), halfSideMeters)
+
     fun clearGeofence() = graph.geofence.clearBoundary()
 
     fun setGeofenceAlertsEnabled(enabled: Boolean) = graph.settings.setGeofenceAlertsEnabled(enabled)
@@ -247,6 +251,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setGlideBufferMeters(meters: Int) = graph.settings.setGlideBufferMeters(meters)
 
     fun setTakeoffSpeedMps(speedMps: Int) = graph.settings.setTakeoffSpeedMps(speedMps)
+
+    fun setSkipNodeDb(skip: Boolean) = graph.settings.setSkipNodeDb(skip)
 
     fun launchTag(nodeId: Long) = graph.geofence.launchTag(nodeId)
 

@@ -124,4 +124,29 @@ class GeofenceManagerTest {
         assertEquals(GeofenceZoneState.INSIDE, dup.state.zoneState)
         assertEquals(1, dup.state.consecutiveOutsideCount)
     }
+
+    @Test
+    fun `first-fix breach uses telemetry speed and track when leg cannot be computed`() {
+        val center = LatLon(40.0, -105.0)
+        val manager = GeofenceManager(
+            initialBoundary = GeofenceBoundary.Circle("Field", center, 500.0),
+            initialConfig = GeofenceConfig(bufferMarginMeters = 20.0, consecutiveOutsideRequired = 2),
+        )
+        val farOut = Geo.destinationPoint(center.latitude, center.longitude, 45.0, 550.0)
+        val res = manager.onFix(
+            PositionFix(
+                nodeId = nodeId,
+                latitude = farOut.latitude,
+                longitude = farOut.longitude,
+                altitude = null,
+                fixTime = t0,
+                receivedAt = t0,
+                groundSpeedMps = 22.0,
+                groundTrackDeg = 55.0,
+            ),
+        )!!
+        assertNotNull(res.breachEvent)
+        assertEquals(22.0, res.breachEvent!!.speedMps!!, 1e-6)
+        assertEquals(55.0, res.breachEvent.bearingDegrees!!, 1e-6)
+    }
 }

@@ -141,6 +141,15 @@ class AppSettings(context: Context) {
         _glideBufferMeters.value = meters
     }
 
+    /** Skip the Stage 2 NodeDB download on connect (useful when a large NodeDB stalls handshake). */
+    private val _skipNodeDb = MutableStateFlow(prefs.getBoolean(KEY_SKIP_NODE_DB, false))
+    val skipNodeDb: StateFlow<Boolean> = _skipNodeDb.asStateFlow()
+
+    fun setSkipNodeDb(skip: Boolean) {
+        prefs.edit().putBoolean(KEY_SKIP_NODE_DB, skip).apply()
+        _skipNodeDb.value = skip
+    }
+
     /** Ground speed threshold (m/s) that automatically starts a tag's flight endurance clock. */
     private val _takeoffSpeedMps = MutableStateFlow(prefs.getInt(KEY_TAKEOFF_SPEED_MPS, DEFAULT_TAKEOFF_SPEED_MPS))
     val takeoffSpeedMps: StateFlow<Int> = _takeoffSpeedMps.asStateFlow()
@@ -198,6 +207,7 @@ class AppSettings(context: Context) {
         private const val KEY_ENDURANCE_MINUTES = "endurance_minutes"
         private const val KEY_GLIDE_BUFFER_M = "glide_buffer_meters"
         private const val KEY_TAKEOFF_SPEED_MPS = "takeoff_speed_mps"
+        private const val KEY_SKIP_NODE_DB = "skip_node_db"
 
         private const val KEY_SILENCE_MINUTES = "silence_alert_minutes"
         private const val KEY_WATCHED = "watched_node_ids"

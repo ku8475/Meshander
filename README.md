@@ -22,16 +22,17 @@
 
 **Meshander** (`com.meshander.app`) is a GPL-3.0 fork of [mategogiberidze/MeshAnd](https://github.com/mategogiberidze/MeshAnd) built for tracking RC aircraft fleets over Meshtastic and OsmAnd. It adds:
 
-- **Geofence breach alerts** — Load any `.gpx` track/route/waypoint polygon via the Android file picker or define a **circle boundary** (pre-filled with your radio's current coordinates + radius) in **Settings → Geofence & flight tracking**. Displays the boundary in OsmAnd and fires a high-priority sound + vibration alert after passing anti-jitter hysteresis.
-- **Flight endurance (ToF) timers** — Configurable per-tag endurance budget (default 10 min) with automatic takeoff detection from GPS `fixTime` ground speed and manual **Launch / Reset timer** buttons per tag.
-- **Predictive search fan** — After 2–3 outside fixes, renders a dead-reckoning search cone (70/30 weighted bearing & speed, dynamic half-angle, `< 20 m` jitter-floor circle fallback) with concentric ToF bands, an advancing **NOW** arc (`±15%` cushion), and centerline `<wpt>` labels in OsmAnd. Updates every 30 seconds and freezes the outer perimeter when remaining endurance hits `0:00`.
+- **Geofence breach alerts** — Create a boundary right from **OsmAnd** (tap any spot or a **Plan a route** `.gpx` track → **Share → Meshander geofence**), or use **Settings → Geofence & flight tracking → Circle / Square** with one-tap **My phone GPS** / **Base radio** center and a size slider. Displays the boundary in OsmAnd and fires a high-priority sound + vibration alert after passing anti-jitter hysteresis.
+- **Flight endurance (ToF) timers** — Configurable per-tag endurance budget (default 10 min) with automatic takeoff detection from telemetry `ground_speed` or GPS `fixTime` ground speed, plus manual **Launch / Reset timer** buttons per tag.
+- **Predictive search fan** — Fuses Meshtastic `ground_speed`/`ground_track` telemetry with 2–3-point GPS-timestamp dead reckoning (70/30 weighted bearing & speed, dynamic half-angle, `< 20 m` jitter-floor circle fallback) to render a search cone with concentric ToF bands, an advancing **NOW** arc (`±15%` cushion), and centerline `<wpt>` labels in OsmAnd. Updates every 30 seconds and freezes the outer perimeter when remaining endurance hits `0:00`.
+- **Fast connect (skip NodeDB)** — Optional checkbox on the connection screen if your radio stalls at `Stage2 (50%)` on a large NodeDB.
 
 ### Quick Install on Android
 
-1. Tap **[Download the APK](https://github.com/ku8475/Meshander/releases/latest)** and install `Meshander-0.4.0.apk` (Android 7+).
+1. Tap **[Download the APK](https://github.com/ku8475/Meshander/releases/latest)** and install `Meshander-0.4.1.apk` (Android 7+).
 2. Connect your Meshtastic base station over Bluetooth.
 3. Turn on **Show on OsmAnd**, then open **OsmAnd → Menu → Plugins** and enable **Meshander**.
-4. Open **Settings → Geofence & flight tracking** to **Set circle** or **Load .gpx**.
+4. Set a boundary from **OsmAnd → Share → Meshander geofence** or **Settings → Geofence & flight tracking → Circle / Square**.
 
 ---
 

@@ -28,6 +28,10 @@ data class LiveUpdate(
     /** Radio clock time when the packet was built (`Position.time`). */
     val positionTime: Instant? = null,
     val satellites: Int? = null,
+    /** Ground speed in m/s from GPS telemetry (`Position.ground_speed`). */
+    val groundSpeedMps: Double? = null,
+    /** Heading over ground in degrees `[0, 360)` (`Position.ground_track * 1e-5`). */
+    val groundTrackDeg: Double? = null,
     /** When the latest position packet arrived. */
     val positionHeardAt: Instant? = null,
     /** When the first packet carrying the current coordinates arrived. */
@@ -55,6 +59,8 @@ data class LiveUpdate(
             fixTime = if (newer.hasPosition) newer.fixTime else fixTime,
             positionTime = if (newer.hasPosition) newer.positionTime else positionTime,
             satellites = if (newer.hasPosition) newer.satellites else satellites,
+            groundSpeedMps = if (newer.hasPosition) newer.groundSpeedMps else groundSpeedMps,
+            groundTrackDeg = if (newer.hasPosition) newer.groundTrackDeg else groundTrackDeg,
             positionHeardAt = if (newer.hasPosition) newer.positionHeardAt else positionHeardAt,
             positionChangedAt = when {
                 !newer.hasPosition -> positionChangedAt
@@ -100,6 +106,8 @@ object MeshtasticMapper {
             positionTime = position?.time?.let(::epochSecondsToInstant),
             // NodeDB positions carry the time the radio last stored them (its clock).
             positionReportedAt = position?.takeIf { latitudeOf(it) != null }?.time?.let(::epochSecondsToInstant),
+            groundSpeedMps = position?.let(::groundSpeedOf),
+            groundTrackDeg = position?.let(::groundTrackOf),
         )
     }
 
@@ -113,6 +121,14 @@ object MeshtasticMapper {
 
     fun longitudeOf(position: Position): Double? =
         position.longitude_i?.takeIf { it != 0 }?.let { it * COORD_SCALE }
+
+    /** Firmware sends ground_speed as uint32 m/s. */
+    fun groundSpeedOf(position: Position): Double? =
+        position.ground_speed?.let { (it.toLong() and 0xFFFF_FFFFL).toDouble() }
+
+    /** Firmware sends ground_track as uint32 degrees * 1e5. */
+    fun groundTrackOf(position: Position): Double? =
+        position.ground_track?.let { (((it.toLong() and 0xFFFF_FFFFL) * 1e-5) % 360.0 + 360.0) % 360.0 }
 
     /** `last_heard` / `time` are fixed32 epoch seconds; 0 means unknown. */
     fun epochSecondsToInstant(seconds: Int): Instant? =
@@ -144,6 +160,8 @@ object MeshtasticMapper {
             fixTime = position?.timestamp?.let(::epochSecondsToInstant),
             positionTime = position?.time?.let(::epochSecondsToInstant),
             satellites = position?.sats_in_view?.takeIf { it > 0 },
+            groundSpeedMps = position?.let(::groundSpeedOf),
+            groundTrackDeg = position?.let(::groundTrackOf),
             positionHeardAt = receivedAt.takeIf { hasPosition },
             positionChangedAt = receivedAt.takeIf { hasPosition },
             // 32 bits (or 0 on old firmware) means full precision.
@@ -173,6 +191,8 @@ object MeshtasticMapper {
             fixTime = if (live.hasPosition) live.fixTime ?: node.fixTime else node.fixTime,
             positionTime = if (live.hasPosition) live.positionTime ?: node.positionTime else node.positionTime,
             satellites = if (live.hasPosition) live.satellites else node.satellites,
+            groundSpeedMps = if (live.hasPosition) live.groundSpeedMps ?: node.groundSpeedMps else node.groundSpeedMps,
+            groundTrackDeg = if (live.hasPosition) live.groundTrackDeg ?: node.groundTrackDeg else node.groundTrackDeg,
             positionReportedAt = if (live.hasPosition) live.positionHeardAt else node.positionReportedAt,
             positionChangedAt = if (live.hasPosition) positionChangedAt(node, live) else node.positionChangedAt,
             snr = live.snr ?: node.snr,

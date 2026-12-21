@@ -4,6 +4,17 @@ What changed in each MeshAnd version. The section for a version becomes the desc
 [GitHub Release](https://github.com/mategogiberidze/MeshAnd/releases), so write it for people
 using the app, not for developers.
 
+## 0.4.1
+
+Simpler boundary setup from OsmAnd, telemetry speed/track fusion for the predictive cone, and Fast connect for radios that stall in Stage 2 (50%).
+
+### New
+
+- **Share boundaries straight from OsmAnd.** Tap any spot on the OsmAnd map → **Share → Meshander geofence** to create a Circle or Square boundary with a size slider. Or draw a polygon in OsmAnd **Plan a route**, save it, and share the `.gpx` straight to **Meshander geofence**.
+- **In-app Circle / Square builder.** **Settings → Geofence & flight tracking → Circle / Square** now lets you pick **My phone GPS** or **Base radio** in one tap, choose **Circle** or **Square**, and drag a size slider (`100 m`–`5 km`) with preset chips (`250m`, `500m`, `1k`, `2k`). Manual coordinates are tucked behind a toggle.
+- **Telemetry speed & track fusion.** Extracts `ground_speed` and `ground_track` from Meshtastic `Position` packets and fuses them with 2–3-point GPS-timestamp math so the predictive search cone works smoothly even when `TIMESTAMP` isn't enabled on every tag, or right from the very first outside fix with telemetry. Shows speed & heading on OsmAnd point details and expanded node cards.
+- **Fast connect (skip NodeDB).** Checkbox on the connection screen to bypass Stage 2 NodeDB downloads when a large public mesh NodeDB stalls the handshake at `Stage2 (50%)`. Live tag positions continue arriving normally.
+
 ## 0.4.0
 
 **Meshander** — fork of [MeshAnd](https://github.com/mategogiberidze/MeshAnd) adding Geofence Breach Alerts, RC Predictive Time-of-Flight (ToF) Search Fans in OsmAnd, and a custom Blue Steel launcher icon.

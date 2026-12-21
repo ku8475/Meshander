@@ -238,6 +238,8 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) {
             .logger(LogcatLogSink)
             // Read-only toward the radio: don't push the phone's clock on connect.
             .autoSyncTimeOnConnect(false)
+            // Optional config-only handshake to bypass Stage 2 (NodeDB download) when it stalls.
+            .skipNodeDb(settings.skipNodeDb.value)
             // Short link drops (walked out of range, radio rebooted) are retried by the SDK.
             .autoReconnect(enabled = true, initialBackoff = 2.seconds, maxBackoff = 30.seconds)
             .build()

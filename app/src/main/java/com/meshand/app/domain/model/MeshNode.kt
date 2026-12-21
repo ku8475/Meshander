@@ -41,6 +41,10 @@ data class MeshNode(
     val positionChangedAt: Instant? = null,
     /** Satellites in view for the last position, if the radio reports it. */
     val satellites: Int? = null,
+    /** Ground speed in m/s from GPS telemetry (`Position.ground_speed`), if reported. */
+    val groundSpeedMps: Double? = null,
+    /** Heading/course over ground in degrees `[0, 360)` (`Position.ground_track * 1e-5`), if reported. */
+    val groundTrackDeg: Double? = null,
 ) {
     /** Canonical Meshtastic user id, e.g. `!a1b2c3d4`. */
     val nodeIdHex: String get() = "!%08x".format(id)

@@ -1,5 +1,6 @@
 package com.meshand.app.data.osmand
 
+import com.meshand.app.domain.Geo
 import com.meshand.app.domain.NodeColors
 import com.meshand.app.domain.PositionAge
 import com.meshand.app.domain.model.MeshNode
@@ -50,6 +51,11 @@ object OsmAndMapper {
         val label = node.shortName ?: node.nodeIdHex.takeLast(4)
         val details = buildList {
             node.altitude?.let { add("Altitude: $it m") }
+            val speedText = node.groundSpeedMps?.let { String.format(Locale.US, "%.1f m/s", it) }
+            val trackText = node.groundTrackDeg?.let { "HDG ${Geo.formatBearing(it)}" }
+            listOfNotNull(speedText, trackText).takeIf { it.isNotEmpty() }?.let {
+                add("Speed: ${it.joinToString(" · ")}")
+            }
             node.batteryLevel?.let {
                 add(if (it == MeshNode.BATTERY_POWERED) "Battery: powered" else "Battery: $it%")
             }

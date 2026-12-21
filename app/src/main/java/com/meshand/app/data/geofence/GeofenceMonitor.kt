@@ -157,6 +157,11 @@ class GeofenceMonitor(
         applyBoundary(GeofenceBoundary.Circle(cleanName, center, radiusMeters), persist = true)
     }
 
+    fun setSquareBoundary(name: String, center: LatLon, halfSideMeters: Double) {
+        val cleanName = name.trim().ifEmpty { "Square (${Geo.formatDistance(halfSideMeters * 2.0)})" }
+        applyBoundary(GeofenceBoundary.Polygon(cleanName, Geo.squarePolygon(center, halfSideMeters)), persist = true)
+    }
+
     fun clearBoundary() {
         applyBoundary(null, persist = true)
     }

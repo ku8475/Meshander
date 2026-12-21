@@ -42,6 +42,10 @@ data class PositionFix(
     val altitude: Int?,
     val fixTime: Instant?,
     val receivedAt: Instant,
+    /** Ground speed in m/s from GPS telemetry (`Position.ground_speed`), if reported. */
+    val groundSpeedMps: Double? = null,
+    /** Course over ground in degrees `[0, 360)` from GPS telemetry (`Position.ground_track`), if reported. */
+    val groundTrackDeg: Double? = null,
 )
 
 data class GeofenceConfig(

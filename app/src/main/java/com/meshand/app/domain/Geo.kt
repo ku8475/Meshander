@@ -116,5 +116,17 @@ object Geo {
         return String.format(Locale.US, "%03d°", rounded)
     }
 
+    /** Four corners (NW, NE, SE, SW) of a square centered at [center] with half-side [halfSideMeters]. */
+    fun squarePolygon(center: LatLon, halfSideMeters: Double): List<LatLon> {
+        require(halfSideMeters > 0.0) { "Square half-side must be positive" }
+        val north = destinationPoint(center.latitude, center.longitude, 0.0, halfSideMeters)
+        val south = destinationPoint(center.latitude, center.longitude, 180.0, halfSideMeters)
+        val nw = destinationPoint(north.latitude, north.longitude, 270.0, halfSideMeters)
+        val ne = destinationPoint(north.latitude, north.longitude, 90.0, halfSideMeters)
+        val se = destinationPoint(south.latitude, south.longitude, 90.0, halfSideMeters)
+        val sw = destinationPoint(south.latitude, south.longitude, 270.0, halfSideMeters)
+        return listOf(nw, ne, se, sw)
+    }
+
     private fun normalizeDegrees(degrees: Double): Double = ((degrees % 360.0) + 360.0) % 360.0
 }

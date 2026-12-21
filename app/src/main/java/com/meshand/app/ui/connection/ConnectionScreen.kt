@@ -42,6 +42,8 @@ fun ConnectionScreen(
     onFilterChange: (Boolean) -> Unit,
     onConnect: (DiscoveredRadio) -> Unit,
     onCancel: () -> Unit,
+    skipNodeDb: Boolean = false,
+    onSkipNodeDbChange: (Boolean) -> Unit = {},
 ) {
     val env = state.environment
     val status = state.status
@@ -119,6 +121,19 @@ fun ConnectionScreen(
                 ) {
                     Checkbox(checked = state.filterByService, onCheckedChange = null, enabled = !scanning)
                     Text("Meshtastic radios only", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 8.dp))
+                }
+                Row(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .toggleable(skipNodeDb, enabled = !busy, role = Role.Checkbox, onValueChange = onSkipNodeDbChange),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = skipNodeDb, onCheckedChange = null, enabled = !busy)
+                    Text(
+                        "Fast connect (skip NodeDB — use if Stage 2 stalls)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
                 }
             }
         }

@@ -426,6 +426,11 @@ private fun NodeCard(
                 if (node.hasPosition) String.format(Locale.US, "%.5f, %.5f", node.latitude, node.longitude) else "unknown",
             )
             Field("Altitude", node.altitude?.let { "$it m" } ?: "—")
+            if (node.groundSpeedMps != null || node.groundTrackDeg != null) {
+                val spd = node.groundSpeedMps?.let { String.format(Locale.US, "%.1f m/s", it) } ?: "—"
+                val hdg = node.groundTrackDeg?.let(Geo::formatBearing) ?: "—"
+                Field("Speed / HDG", "$spd · $hdg")
+            }
             Field("SNR", node.snr?.let { String.format(Locale.US, "%.1f dB", it) } ?: "—")
             Field("Last heard", node.lastSeen?.let { formatAgo(Duration.between(it, now).seconds) } ?: "never")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

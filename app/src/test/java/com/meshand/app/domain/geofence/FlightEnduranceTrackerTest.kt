@@ -57,4 +57,23 @@ class FlightEnduranceTrackerTest {
         assertFalse(resetState.isFrozen)
         assertEquals(300.0, resetState.remainingSeconds, 1e-6)
     }
+
+    @Test
+    fun `auto-triggers launch from telemetry groundSpeedMps even without fixTime`() {
+        val tracker = FlightEnduranceTracker(defaultEnduranceSeconds = 600L, takeoffSpeedThresholdMps = 12.0)
+        tracker.onFix(
+            PositionFix(
+                nodeId = nodeId,
+                latitude = 40.0,
+                longitude = -105.0,
+                altitude = 100,
+                fixTime = null,
+                receivedAt = t0,
+                groundSpeedMps = 16.0,
+            ),
+        )
+        val state = tracker.stateOf(nodeId, t0)
+        assertEquals(t0, state.launchTime)
+        assertTrue(state.autoTriggered)
+    }
 }

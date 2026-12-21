@@ -112,4 +112,57 @@ class PredictiveFanEngineTest {
         assertNotNull(fanAt10.tofBands.firstOrNull { it.label == "+2m" })
         assertNotNull(fanAt10.tofBands.firstOrNull { it.label == "+4m" })
     }
+
+    @Test
+    fun `blends timed position speed with telemetry ground speed`() {
+        val endurance = FlightEnduranceTracker(defaultEnduranceSeconds = 600L)
+        endurance.manualLaunch(nodeId, t0)
+        val p1 = Geo.destinationPoint(40.0, -105.0, 90.0, 0.0)
+        val p2 = Geo.destinationPoint(40.0, -105.0, 90.0, 200.0) // 20 m/s over 10s
+        val fixes = listOf(
+            PositionFix(nodeId, p1.latitude, p1.longitude, null, t0, t0, groundSpeedMps = 10.0),
+            PositionFix(nodeId, p2.latitude, p2.longitude, null, t0.plusSeconds(10), t0.plusSeconds(10), groundSpeedMps = 10.0),
+        )
+        val fan = PredictiveFanEngine.compute(nodeId, fixes, endurance, t0.plusSeconds(10))!!
+        // 0.65 * 20 + 0.35 * 10 = 16.5 m/s
+        assertEquals(16.5, fan.groundSpeedMps, 0.3)
+    }
+
+    @Test
+    fun `untimed fixes with telemetry speed use coordinate bearing and ignore receivedAt`() {
+        val endurance = FlightEnduranceTracker(defaultEnduranceSeconds = 600L)
+        endurance.manualLaunch(nodeId, t0)
+        val p1 = Geo.destinationPoint(40.0, -105.0, 90.0, 0.0)
+        val p2 = Geo.destinationPoint(p1.latitude, p1.longitude, 90.0, 200.0)
+        val fixes = listOf(
+            PositionFix(nodeId, p1.latitude, p1.longitude, null, null, t0, groundSpeedMps = 18.0),
+            // Huge receive delay must NOT skew speed.
+            PositionFix(nodeId, p2.latitude, p2.longitude, null, null, t0.plusSeconds(300), groundSpeedMps = 18.0),
+        )
+        val fan = PredictiveFanEngine.compute(nodeId, fixes, endurance, t0.plusSeconds(300))!!
+        assertEquals(18.0, fan.groundSpeedMps, 0.1)
+        val cone = fan.shape as FanShape.Cone
+        assertEquals(90.0, cone.bearingDegrees, 0.5)
+    }
+
+    @Test
+    fun `single outside fix with telemetry speed and track creates immediate wider cone`() {
+        val endurance = FlightEnduranceTracker(defaultEnduranceSeconds = 600L)
+        endurance.manualLaunch(nodeId, t0)
+        val p1 = PositionFix(
+            nodeId = nodeId,
+            latitude = 40.0,
+            longitude = -105.0,
+            altitude = 120,
+            fixTime = t0,
+            receivedAt = t0,
+            groundSpeedMps = 15.0,
+            groundTrackDeg = 270.0,
+        )
+        val fan = PredictiveFanEngine.compute(nodeId, listOf(p1), endurance, t0)!!
+        assertEquals(15.0, fan.groundSpeedMps, 1e-6)
+        val cone = fan.shape as FanShape.Cone
+        assertEquals(270.0, cone.bearingDegrees, 0.1)
+        assertTrue("Expected wider single-fix cone >= 35°, got ${cone.halfAngleDegrees}", cone.halfAngleDegrees >= 35.0)
+    }
 }

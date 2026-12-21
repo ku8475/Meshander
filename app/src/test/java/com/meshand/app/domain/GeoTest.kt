@@ -80,4 +80,16 @@ class GeoTest {
         assertEquals("045°", Geo.formatBearing(45.2))
         assertEquals("270°", Geo.formatBearing(270.0))
     }
+
+    @Test
+    fun `square polygon has 4 symmetric corners at expected edge distance`() {
+        val center = LatLon(40.0, -105.0)
+        val corners = Geo.squarePolygon(center, 500.0)
+        assertEquals(4, corners.size)
+        // North and south edges should be ~500 m from center.
+        val northEdge = LatLon((corners[0].latitude + corners[1].latitude) / 2.0, center.longitude)
+        val southEdge = LatLon((corners[2].latitude + corners[3].latitude) / 2.0, center.longitude)
+        assertEquals(500.0, Geo.distanceMeters(center.latitude, center.longitude, northEdge.latitude, northEdge.longitude), 2.0)
+        assertEquals(500.0, Geo.distanceMeters(center.latitude, center.longitude, southEdge.latitude, southEdge.longitude), 2.0)
+    }
 }

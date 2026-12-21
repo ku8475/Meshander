@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -124,6 +126,64 @@ class MainActivity : ComponentActivity() {
         null
     }
 
+    private var pendingPhoneLocationCallback: ((LatLon?) -> Unit)? = null
+
+    private val geofenceLocationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            viewModel.refreshEnvironment()
+            val cb = pendingPhoneLocationCallback
+            pendingPhoneLocationCallback = null
+            cb?.invoke(readLastKnownPhoneLocation())
+        }
+
+    private fun requestPhoneLocationForBoundary(onResult: (LatLon?) -> Unit) {
+        val loc = readLastKnownPhoneLocation()
+        if (loc != null) {
+            onResult(loc)
+            return
+        }
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (fine || coarse) {
+            onResult(null)
+            Toast.makeText(this, "No recent phone GPS fix available yet", Toast.LENGTH_SHORT).show()
+        } else {
+            pendingPhoneLocationCallback = onResult
+            geofenceLocationPermissionLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            )
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun readLastKnownPhoneLocation(): LatLon? {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) return null
+        val lm = getSystemService(LocationManager::class.java) ?: return null
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER,
+        )
+        var best: Location? = null
+        for (provider in providers) {
+            val candidate = try {
+                lm.getLastKnownLocation(provider)
+            } catch (_: SecurityException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            } ?: continue
+            if (best == null || candidate.time > best.time) best = candidate
+        }
+        return best?.let { LatLon(it.latitude, it.longitude) }
+    }
+
     /** Switching phone GPS on asks for the location permission first, if needed. */
     private fun setUsePhoneGps(enabled: Boolean) {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -161,6 +221,7 @@ class MainActivity : ComponentActivity() {
                 val defaultEnduranceMinutes by viewModel.defaultEnduranceMinutes.collectAsStateWithLifecycle()
                 val glideBufferMeters by viewModel.glideBufferMeters.collectAsStateWithLifecycle()
                 val takeoffSpeedMps by viewModel.takeoffSpeedMps.collectAsStateWithLifecycle()
+                val skipNodeDb by viewModel.skipNodeDb.collectAsStateWithLifecycle()
                 val breachedCount = geofenceStates.values.count { it.zoneState == GeofenceZoneState.OUTSIDE }
                 val ownPosition = state.nodes.firstOrNull { it.isOwnNode && it.hasPosition }?.let { LatLon(it.latitude!!, it.longitude!!) }
                 var tab by rememberSaveable { mutableStateOf(Tab.Radio) }
@@ -284,6 +345,8 @@ class MainActivity : ComponentActivity() {
                                     onFilterChange = viewModel::setFilterByService,
                                     onConnect = viewModel::connect,
                                     onCancel = viewModel::disconnect,
+                                    skipNodeDb = skipNodeDb,
+                                    onSkipNodeDbChange = viewModel::setSkipNodeDb,
                                 )
                             }
                             Tab.Nodes -> NodesPage(
@@ -352,7 +415,9 @@ class MainActivity : ComponentActivity() {
                                 takeoffSpeedMps = takeoffSpeedMps,
                                 onTakeoffSpeedMpsChange = viewModel::setTakeoffSpeedMps,
                                 onLoadGeofenceGpx = { gpxPickerLauncher.launch(arrayOf("*/*")) },
+                                onRequestPhoneLocation = ::requestPhoneLocationForBoundary,
                                 onSetCircleGeofence = viewModel::setCircleGeofence,
+                                onSetSquareGeofence = viewModel::setSquareGeofence,
                                 onClearGeofence = viewModel::clearGeofence,
                             )
                         }

@@ -8,18 +8,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.meshand.app.BuildConfig
 import com.meshand.app.data.settings.AppSettings
 import com.meshand.app.data.settings.ThemeMode
@@ -62,11 +67,13 @@ fun SettingsScreen(
     takeoffSpeedMps: Int,
     onTakeoffSpeedMpsChange: (Int) -> Unit,
     onLoadGeofenceGpx: () -> Unit,
+    onRequestPhoneLocation: ((LatLon?) -> Unit) -> Unit,
     onSetCircleGeofence: (name: String, lat: Double, lon: Double, radiusMeters: Double) -> Unit,
+    onSetSquareGeofence: (name: String, lat: Double, lon: Double, halfSideMeters: Double) -> Unit,
     onClearGeofence: () -> Unit,
 ) {
     var confirmClear by remember { mutableStateOf(false) }
-    var showCircleDialog by remember { mutableStateOf(false) }
+    var showBoundaryDialog by remember { mutableStateOf(false) }
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(16.dp),
@@ -119,9 +126,10 @@ fun SettingsScreen(
                     )
                 }
                 HintText(boundarySummary)
+                HintText("Tip: In OsmAnd, tap any spot (or a Plan a route track) → Share → Meshander geofence.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { showBoundaryDialog = true }) { Text("Circle / Square") }
                     OutlinedButton(onClick = onLoadGeofenceGpx) { Text("Load .gpx") }
-                    OutlinedButton(onClick = { showCircleDialog = true }) { Text("Set circle") }
                     if (geofenceBoundary != null) {
                         TextButton(onClick = onClearGeofence) { Text("Clear") }
                     }
@@ -190,13 +198,18 @@ fun SettingsScreen(
             }
         }
     }
-    if (showCircleDialog) {
-        CircleGeofenceDialog(
-            initialCenter = ownPosition,
-            onDismiss = { showCircleDialog = false },
-            onConfirm = { name, lat, lon, radius ->
-                showCircleDialog = false
+    if (showBoundaryDialog) {
+        QuickBoundaryDialog(
+            radioPosition = ownPosition,
+            onRequestPhoneLocation = onRequestPhoneLocation,
+            onDismiss = { showBoundaryDialog = false },
+            onConfirmCircle = { name, lat, lon, radius ->
+                showBoundaryDialog = false
                 onSetCircleGeofence(name, lat, lon, radius)
+            },
+            onConfirmSquare = { name, lat, lon, halfSide ->
+                showBoundaryDialog = false
+                onSetSquareGeofence(name, lat, lon, halfSide)
             },
         )
     }
@@ -227,26 +240,34 @@ private fun metersLabel(meters: Int): String = when {
     else -> "${meters}m"
 }
 
+private enum class QuickShape(val label: String) { CIRCLE("Circle"), SQUARE("Square") }
+
 @Composable
-private fun CircleGeofenceDialog(
-    initialCenter: LatLon?,
+private fun QuickBoundaryDialog(
+    radioPosition: LatLon?,
+    onRequestPhoneLocation: ((LatLon?) -> Unit) -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, lat: Double, lon: Double, radiusMeters: Double) -> Unit,
+    onConfirmCircle: (name: String, lat: Double, lon: Double, radiusMeters: Double) -> Unit,
+    onConfirmSquare: (name: String, lat: Double, lon: Double, halfSideMeters: Double) -> Unit,
 ) {
+    var shape by remember { mutableStateOf(QuickShape.CIRCLE) }
     var name by remember { mutableStateOf("Field boundary") }
-    var latText by remember { mutableStateOf(initialCenter?.let { String.format(Locale.US, "%.6f", it.latitude) }.orEmpty()) }
-    var lonText by remember { mutableStateOf(initialCenter?.let { String.format(Locale.US, "%.6f", it.longitude) }.orEmpty()) }
-    var radiusText by remember { mutableStateOf("500") }
+    var latText by remember { mutableStateOf(radioPosition?.let { String.format(Locale.US, "%.6f", it.latitude) }.orEmpty()) }
+    var lonText by remember { mutableStateOf(radioPosition?.let { String.format(Locale.US, "%.6f", it.longitude) }.orEmpty()) }
+    var metersFloat by remember { mutableFloatStateOf(500f) }
+    var showManualCoords by remember { mutableStateOf(radioPosition == null) }
+
+    val meters = (metersFloat / 50f).roundToInt().coerceAtLeast(2) * 50
     val lat = latText.trim().toDoubleOrNull()
     val lon = lonText.trim().toDoubleOrNull()
-    val radius = radiusText.trim().toDoubleOrNull()
-    val valid = lat != null && lat in -90.0..90.0 && lon != null && lon in -180.0..180.0 && radius != null && radius > 0.0
+    val valid = lat != null && lat in -90.0..90.0 && lon != null && lon in -180.0..180.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Circle geofence") },
+        title = { Text("Create geofence") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceRow(QuickShape.entries, shape, QuickShape::label) { shape = it }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -254,36 +275,92 @@ private fun CircleGeofenceDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = latText,
-                    onValueChange = { latText = it },
-                    label = { Text("Center latitude") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                HintText("Center point:")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            onRequestPhoneLocation { loc ->
+                                if (loc != null) {
+                                    latText = String.format(Locale.US, "%.6f", loc.latitude)
+                                    lonText = String.format(Locale.US, "%.6f", loc.longitude)
+                                }
+                            }
+                        },
+                    ) { Text("My phone GPS") }
+                    OutlinedButton(
+                        enabled = radioPosition != null,
+                        onClick = {
+                            radioPosition?.let {
+                                latText = String.format(Locale.US, "%.6f", it.latitude)
+                                lonText = String.format(Locale.US, "%.6f", it.longitude)
+                            }
+                        },
+                    ) { Text("Base radio") }
+                }
+                if (valid) {
+                    Text(
+                        String.format(Locale.US, "%.5f, %.5f", lat, lon),
+                        fontFamily = FontFamily.Monospace,
+                    )
+                } else {
+                    HintText("Tap a GPS button above or enter coordinates.")
+                }
+                TextButton(onClick = { showManualCoords = !showManualCoords }) {
+                    Text(if (showManualCoords) "Hide manual coordinates" else "Edit coordinates manually")
+                }
+                if (showManualCoords) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = latText,
+                            onValueChange = { latText = it },
+                            label = { Text("Lat") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = lonText,
+                            onValueChange = { lonText = it },
+                            label = { Text("Lon") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                val sizeLabel = if (shape == QuickShape.CIRCLE) {
+                    "Radius: ${Geo.formatDistance(meters.toDouble())}"
+                } else {
+                    "Half-side: ${Geo.formatDistance(meters.toDouble())} (${Geo.formatDistance(meters * 2.0)} across)"
+                }
+                HintText(sizeLabel)
+                Slider(
+                    value = metersFloat,
+                    onValueChange = { metersFloat = it },
+                    valueRange = 100f..5000f,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = lonText,
-                    onValueChange = { lonText = it },
-                    label = { Text("Center longitude") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = radiusText,
-                    onValueChange = { radiusText = it },
-                    label = { Text("Radius (metres)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(250, 500, 1000, 2000).forEach { preset ->
+                        FilterChip(
+                            selected = meters == preset,
+                            onClick = { metersFloat = preset.toFloat() },
+                            label = { Text(if (preset >= 1000) "${preset / 1000}k" else "${preset}m") },
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
                 enabled = valid,
-                onClick = { onConfirm(name, lat!!, lon!!, radius!!) },
+                onClick = {
+                    if (shape == QuickShape.CIRCLE) {
+                        onConfirmCircle(name, lat!!, lon!!, meters.toDouble())
+                    } else {
+                        onConfirmSquare(name, lat!!, lon!!, meters.toDouble())
+                    }
+                },
             ) { Text("Set") }
         },
         dismissButton = {

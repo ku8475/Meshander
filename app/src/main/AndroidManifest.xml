@@ -98,6 +98,36 @@
             </intent-filter>
         </activity>
 
+        <!-- Share target: OsmAnd → tap a place or track → Share → "Meshander geofence". -->
+        <activity
+            android:name=".ui.geofence.ShareGeofenceActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/share_geofence_label"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/gpx+xml" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/gpx+xml" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/xml" />
+            </intent-filter>
+        </activity>
+
         <!-- Pin images for OsmAnd's map (generated, read-only). -->
         <provider
             android:name=".data.osmand.PinIconProvider"
