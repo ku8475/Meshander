@@ -105,6 +105,51 @@ class AppSettings(context: Context) {
         _checkForUpdates.value = enabled
     }
 
+    /** High-priority alerts when a tag exits the loaded geofence boundary. */
+    private val _geofenceAlertsEnabled = MutableStateFlow(prefs.getBoolean(KEY_GEOFENCE_ALERTS, true))
+    val geofenceAlertsEnabled: StateFlow<Boolean> = _geofenceAlertsEnabled.asStateFlow()
+
+    fun setGeofenceAlertsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GEOFENCE_ALERTS, enabled).apply()
+        _geofenceAlertsEnabled.value = enabled
+    }
+
+    /** Distance outside the boundary (metres) that triggers an immediate breach even on the first fix. */
+    private val _geofenceBufferMeters = MutableStateFlow(prefs.getInt(KEY_GEOFENCE_BUFFER_M, DEFAULT_GEOFENCE_BUFFER_M))
+    val geofenceBufferMeters: StateFlow<Int> = _geofenceBufferMeters.asStateFlow()
+
+    fun setGeofenceBufferMeters(meters: Int) {
+        prefs.edit().putInt(KEY_GEOFENCE_BUFFER_M, meters).apply()
+        _geofenceBufferMeters.value = meters
+    }
+
+    /** Default per-tag flight endurance budget, in minutes. */
+    private val _defaultEnduranceMinutes = MutableStateFlow(prefs.getInt(KEY_ENDURANCE_MINUTES, DEFAULT_ENDURANCE_MINUTES))
+    val defaultEnduranceMinutes: StateFlow<Int> = _defaultEnduranceMinutes.asStateFlow()
+
+    fun setDefaultEnduranceMinutes(minutes: Int) {
+        prefs.edit().putInt(KEY_ENDURANCE_MINUTES, minutes).apply()
+        _defaultEnduranceMinutes.value = minutes
+    }
+
+    /** Static unpowered-glide range buffer added to R_max, in metres. */
+    private val _glideBufferMeters = MutableStateFlow(prefs.getInt(KEY_GLIDE_BUFFER_M, DEFAULT_GLIDE_BUFFER_M))
+    val glideBufferMeters: StateFlow<Int> = _glideBufferMeters.asStateFlow()
+
+    fun setGlideBufferMeters(meters: Int) {
+        prefs.edit().putInt(KEY_GLIDE_BUFFER_M, meters).apply()
+        _glideBufferMeters.value = meters
+    }
+
+    /** Ground speed threshold (m/s) that automatically starts a tag's flight endurance clock. */
+    private val _takeoffSpeedMps = MutableStateFlow(prefs.getInt(KEY_TAKEOFF_SPEED_MPS, DEFAULT_TAKEOFF_SPEED_MPS))
+    val takeoffSpeedMps: StateFlow<Int> = _takeoffSpeedMps.asStateFlow()
+
+    fun setTakeoffSpeedMps(speedMps: Int) {
+        prefs.edit().putInt(KEY_TAKEOFF_SPEED_MPS, speedMps).apply()
+        _takeoffSpeedMps.value = speedMps
+    }
+
     val lastUpdateCheckMillis: Long get() = prefs.getLong(KEY_UPDATE_CHECKED_AT, 0)
     val latestReleaseVersion: String? get() = prefs.getString(KEY_LATEST_VERSION, null)
     val latestReleaseUrl: String? get() = prefs.getString(KEY_LATEST_URL, null)
@@ -138,6 +183,21 @@ class AppSettings(context: Context) {
 
         const val DEFAULT_SILENCE_MINUTES = 60
         val SILENCE_MINUTE_OPTIONS = listOf(0, 15, 30, 60, 120)
+
+        const val DEFAULT_GEOFENCE_BUFFER_M = 20
+        val GEOFENCE_BUFFER_OPTIONS = listOf(0, 15, 20, 30, 50)
+        const val DEFAULT_ENDURANCE_MINUTES = 10
+        val ENDURANCE_MINUTE_OPTIONS = listOf(5, 10, 15, 20, 30)
+        const val DEFAULT_GLIDE_BUFFER_M = 250
+        val GLIDE_BUFFER_OPTIONS = listOf(100, 250, 500, 1000)
+        const val DEFAULT_TAKEOFF_SPEED_MPS = 12
+        val TAKEOFF_SPEED_OPTIONS = listOf(5, 10, 12, 15, 20)
+
+        private const val KEY_GEOFENCE_ALERTS = "geofence_alerts_enabled"
+        private const val KEY_GEOFENCE_BUFFER_M = "geofence_buffer_meters"
+        private const val KEY_ENDURANCE_MINUTES = "endurance_minutes"
+        private const val KEY_GLIDE_BUFFER_M = "glide_buffer_meters"
+        private const val KEY_TAKEOFF_SPEED_MPS = "takeoff_speed_mps"
 
         private const val KEY_SILENCE_MINUTES = "silence_alert_minutes"
         private const val KEY_WATCHED = "watched_node_ids"

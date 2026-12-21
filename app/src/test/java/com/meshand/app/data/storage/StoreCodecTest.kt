@@ -1,8 +1,10 @@
 package com.meshand.app.data.storage
 
+import com.meshand.app.domain.geofence.GeofenceBoundary
 import com.meshand.app.domain.model.ChatChannel
 import com.meshand.app.domain.model.ChatMessage
 import com.meshand.app.domain.model.ChatThread
+import com.meshand.app.domain.model.LatLon
 import com.meshand.app.domain.model.Pin
 import com.meshand.app.domain.model.TrailPoint
 import org.junit.Assert.assertEquals
@@ -65,5 +67,17 @@ class StoreCodecTest {
         val decoded = StoreCodec.decodeChat(text)
         assertEquals(listOf("a"), decoded.messages.map { it.id })
         assertEquals(emptyList<ChatChannel>(), decoded.channels)
+    }
+
+    @Test
+    fun `geofence polygon and circle round-trip`() {
+        val poly = GeofenceBoundary.Polygon(
+            "West\tField",
+            listOf(LatLon(40.0, -105.0), LatLon(40.0, -104.99), LatLon(40.01, -104.99)),
+        )
+        assertEquals(poly, StoreCodec.decodeGeofence(StoreCodec.encodeGeofence(poly)))
+
+        val circle = GeofenceBoundary.Circle("Dropzone", LatLon(40.5, -105.5), 750.0)
+        assertEquals(circle, StoreCodec.decodeGeofence(StoreCodec.encodeGeofence(circle)))
     }
 }

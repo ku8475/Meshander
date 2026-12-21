@@ -1,5 +1,6 @@
 package com.meshand.app.domain
 
+import com.meshand.app.domain.model.LatLon
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -25,5 +26,58 @@ class GeoTest {
         assertEquals("850 m", Geo.formatDistance(849.6))
         assertEquals("1.2 km", Geo.formatDistance(1_234.0))
         assertEquals("23 km", Geo.formatDistance(23_400.0))
+    }
+
+    @Test
+    fun `cardinal bearings`() {
+        assertEquals(0.0, Geo.bearingDegrees(40.0, -105.0, 40.01, -105.0), 0.1)
+        assertEquals(90.0, Geo.bearingDegrees(40.0, -105.0, 40.0, -104.99), 0.1)
+        assertEquals(180.0, Geo.bearingDegrees(40.01, -105.0, 40.0, -105.0), 0.1)
+        assertEquals(270.0, Geo.bearingDegrees(40.0, -104.99, 40.0, -105.0), 0.1)
+    }
+
+    @Test
+    fun `destination point round-trips distance and bearing`() {
+        val dest = Geo.destinationPoint(40.0, -105.0, 45.0, 1_500.0)
+        assertEquals(1_500.0, Geo.distanceMeters(40.0, -105.0, dest.latitude, dest.longitude), 1.0)
+        assertEquals(45.0, Geo.bearingDegrees(40.0, -105.0, dest.latitude, dest.longitude), 0.1)
+    }
+
+    @Test
+    fun `shortest angle delta wraps cleanly across north`() {
+        assertEquals(20.0, Geo.shortestAngleDeltaDegrees(350.0, 10.0), 1e-6)
+        assertEquals(-20.0, Geo.shortestAngleDeltaDegrees(10.0, 350.0), 1e-6)
+        assertEquals(180.0, Geo.shortestAngleDeltaDegrees(0.0, 180.0), 1e-6)
+    }
+
+    @Test
+    fun `weighted bearing wraps around north`() {
+        val mean = Geo.weightedBearingDegrees(10.0, 0.7, 350.0, 0.3)
+        // Expected roughly +4 deg
+        assertEquals(4.0, mean, 0.5)
+    }
+
+    @Test
+    fun `segment and polygon boundary distances`() {
+        val a = LatLon(40.0, -105.0)
+        val b = LatLon(40.0, -104.99)
+        val midNorth = Geo.destinationPoint(40.0, -104.995, 0.0, 50.0)
+        assertEquals(50.0, Geo.distanceToSegmentMeters(midNorth, a, b), 1.0)
+
+        val square = listOf(
+            LatLon(40.0, -105.0),
+            LatLon(40.0, -104.99),
+            LatLon(40.01, -104.99),
+            LatLon(40.01, -105.0),
+        )
+        val outside = Geo.destinationPoint(40.0, -104.995, 180.0, 25.0)
+        assertEquals(25.0, Geo.distanceToPolygonBoundaryMeters(outside, square), 1.0)
+    }
+
+    @Test
+    fun `bearing formatting`() {
+        assertEquals("000°", Geo.formatBearing(359.9))
+        assertEquals("045°", Geo.formatBearing(45.2))
+        assertEquals("270°", Geo.formatBearing(270.0))
     }
 }

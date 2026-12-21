@@ -3,6 +3,7 @@ package com.meshand.app
 import android.app.Application
 import android.content.Context
 import com.meshand.app.data.alerts.SilenceAlertMonitor
+import com.meshand.app.data.geofence.GeofenceMonitor
 import com.meshand.app.data.meshtastic.MeshtasticClient
 import com.meshand.app.data.osmand.OsmAndBridge
 import com.meshand.app.data.phonegps.PhoneGpsFeeder
@@ -50,6 +51,7 @@ class AppGraph(app: Application) {
     val phoneGps = PhoneGpsFeeder(app, settings, client, scope)
     val chat = ChatRepository(app, client, repository.nodes, scope, store)
     val radioInfo = RadioInfoRepository(client, scope)
+    val geofence = GeofenceMonitor(app, settings, repository, store, scope)
     private val silenceAlerts = SilenceAlertMonitor(app, settings, repository.activeNodes, client.status)
 
     init {
@@ -58,8 +60,11 @@ class AppGraph(app: Application) {
         scope.launch { trails.trails.collect(osmAnd::updateTrails) }
         scope.launch { settings.showOwnRadioOnMap.collect(osmAnd::setShowOwnRadio) }
         scope.launch { pins.pins.collect(osmAnd::updatePins) }
+        scope.launch { geofence.boundary.collect(osmAnd::updateGeofenceBoundary) }
+        scope.launch { geofence.activeFans.collect(osmAnd::updateFans) }
         osmAnd.onRemovePin = pins::remove
         silenceAlerts.start(scope)
+        geofence.start(scope)
         if (settings.osmAndEnabled) osmAnd.enable()
 
         // Run the foreground service exactly while the user wants a radio connected.

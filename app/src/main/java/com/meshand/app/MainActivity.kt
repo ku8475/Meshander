@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
 import android.os.Bundle
 import androidx.annotation.DrawableRes
@@ -44,8 +45,11 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.meshand.app.domain.ChatRules
+import com.meshand.app.domain.geofence.GeofenceBoundary
+import com.meshand.app.domain.geofence.GeofenceZoneState
 import com.meshand.app.domain.model.ChatThread
 import com.meshand.app.domain.model.ConnectionStatus
+import com.meshand.app.domain.model.LatLon
 import com.meshand.app.domain.model.OsmAndStatus
 import com.meshand.app.domain.model.PhoneGpsStatus
 import com.meshand.app.service.MeshConnectionService
@@ -87,6 +91,39 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val gpxPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) importGeofenceFromUri(uri)
+        }
+
+    private fun importGeofenceFromUri(uri: Uri) {
+        try {
+            val text = contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
+                ?: run {
+                    Toast.makeText(this, "Could not read selected file", Toast.LENGTH_LONG).show()
+                    return
+                }
+            val displayName = resolveFileName(uri)?.removeSuffix(".gpx")?.ifBlank { null } ?: "Geofence"
+            val result = viewModel.loadGeofenceGpx(text, displayName)
+            result.onSuccess { boundary ->
+                val count = (boundary as? GeofenceBoundary.Polygon)?.vertices?.size ?: 0
+                Toast.makeText(this, "Loaded geofence \"${boundary.name}\" ($count vertices)", Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                Toast.makeText(this, err.message ?: "Invalid GPX geofence file", Toast.LENGTH_LONG).show()
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Failed to read GPX: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun resolveFileName(uri: Uri): String? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     /** Switching phone GPS on asks for the location permission first, if needed. */
     private fun setUsePhoneGps(enabled: Boolean) {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -116,6 +153,16 @@ class MainActivity : ComponentActivity() {
                 val chatChannels by viewModel.chatChannels.collectAsStateWithLifecycle()
                 val chatUnread by viewModel.chatUnread.collectAsStateWithLifecycle()
                 val allNodes by viewModel.allNodes.collectAsStateWithLifecycle()
+                val geofenceBoundary by viewModel.geofenceBoundary.collectAsStateWithLifecycle()
+                val geofenceStates by viewModel.geofenceStates.collectAsStateWithLifecycle()
+                val enduranceStates by viewModel.enduranceStates.collectAsStateWithLifecycle()
+                val geofenceAlertsEnabled by viewModel.geofenceAlertsEnabled.collectAsStateWithLifecycle()
+                val geofenceBufferMeters by viewModel.geofenceBufferMeters.collectAsStateWithLifecycle()
+                val defaultEnduranceMinutes by viewModel.defaultEnduranceMinutes.collectAsStateWithLifecycle()
+                val glideBufferMeters by viewModel.glideBufferMeters.collectAsStateWithLifecycle()
+                val takeoffSpeedMps by viewModel.takeoffSpeedMps.collectAsStateWithLifecycle()
+                val breachedCount = geofenceStates.values.count { it.zoneState == GeofenceZoneState.OUTSIDE }
+                val ownPosition = state.nodes.firstOrNull { it.isOwnNode && it.hasPosition }?.let { LatLon(it.latitude!!, it.longitude!!) }
                 var tab by rememberSaveable { mutableStateOf(Tab.Radio) }
                 // The open conversation on the Chat tab (ChatThread.key), or null for the list.
                 var chatKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -148,7 +195,7 @@ class MainActivity : ComponentActivity() {
                                 Text(
                                     when {
                                         chatThread != null && inConversation -> ChatRules.title(chatThread, chatChannels, allNodes)
-                                        tab == Tab.Radio -> "MeshAnd"
+                                        tab == Tab.Radio -> "Meshander"
                                         else -> tab.label
                                     },
                                     maxLines = 1,
@@ -221,6 +268,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenTeam = openTeam,
                                     onOpenNodes = { tab = Tab.Nodes },
                                     onOpenPins = { tab = Tab.Pins },
+                                    geofenceBoundary = geofenceBoundary,
+                                    breachedCount = breachedCount,
                                 )
                             } else {
                                 ConnectionScreen(
@@ -243,6 +292,10 @@ class MainActivity : ComponentActivity() {
                                 osmAndShowing = osmAndShowing,
                                 onShowOnOsmAnd = viewModel::showOnOsmAnd,
                                 onMessage = { openChat(ChatThread.Direct(it.id)) },
+                                geofenceStates = geofenceStates,
+                                enduranceStates = enduranceStates,
+                                onLaunchTag = viewModel::launchTag,
+                                onResetTagTimer = viewModel::resetTagTimer,
                             )
                             Tab.Chat -> if (chatThread == null) {
                                 ChatListPage(
@@ -286,6 +339,21 @@ class MainActivity : ComponentActivity() {
                                 onClearSavedData = viewModel::clearSavedData,
                                 checkForUpdates = state.checkForUpdates,
                                 onCheckForUpdatesChange = viewModel::setCheckForUpdates,
+                                geofenceBoundary = geofenceBoundary,
+                                ownPosition = ownPosition,
+                                geofenceAlertsEnabled = geofenceAlertsEnabled,
+                                onGeofenceAlertsEnabledChange = viewModel::setGeofenceAlertsEnabled,
+                                geofenceBufferMeters = geofenceBufferMeters,
+                                onGeofenceBufferMetersChange = viewModel::setGeofenceBufferMeters,
+                                defaultEnduranceMinutes = defaultEnduranceMinutes,
+                                onDefaultEnduranceMinutesChange = viewModel::setDefaultEnduranceMinutes,
+                                glideBufferMeters = glideBufferMeters,
+                                onGlideBufferMetersChange = viewModel::setGlideBufferMeters,
+                                takeoffSpeedMps = takeoffSpeedMps,
+                                onTakeoffSpeedMpsChange = viewModel::setTakeoffSpeedMps,
+                                onLoadGeofenceGpx = { gpxPickerLauncher.launch(arrayOf("*/*")) },
+                                onSetCircleGeofence = viewModel::setCircleGeofence,
+                                onClearGeofence = viewModel::clearGeofence,
                             )
                         }
                     }

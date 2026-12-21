@@ -25,6 +25,8 @@ data class LiveUpdate(
     val longName: String? = null,
     /** GPS fix time (`Position.timestamp`), only sent with the radio's "Timestamp" flag. */
     val fixTime: Instant? = null,
+    /** Radio clock time when the packet was built (`Position.time`). */
+    val positionTime: Instant? = null,
     val satellites: Int? = null,
     /** When the latest position packet arrived. */
     val positionHeardAt: Instant? = null,
@@ -51,6 +53,7 @@ data class LiveUpdate(
             shortName = newer.shortName ?: shortName,
             longName = newer.longName ?: longName,
             fixTime = if (newer.hasPosition) newer.fixTime else fixTime,
+            positionTime = if (newer.hasPosition) newer.positionTime else positionTime,
             satellites = if (newer.hasPosition) newer.satellites else satellites,
             positionHeardAt = if (newer.hasPosition) newer.positionHeardAt else positionHeardAt,
             positionChangedAt = when {
@@ -94,6 +97,7 @@ object MeshtasticMapper {
             lastSeen = epochSecondsToInstant(info.last_heard),
             isOwnNode = ownNodeNum != null && info.num == ownNodeNum,
             fixTime = position?.timestamp?.let(::epochSecondsToInstant),
+            positionTime = position?.time?.let(::epochSecondsToInstant),
             // NodeDB positions carry the time the radio last stored them (its clock).
             positionReportedAt = position?.takeIf { latitudeOf(it) != null }?.time?.let(::epochSecondsToInstant),
         )
@@ -138,6 +142,7 @@ object MeshtasticMapper {
             // `time` is when the packet was sent, not when the GPS got the fix; `timestamp` is
             // the fix time (only with the radio's "Timestamp" position flag).
             fixTime = position?.timestamp?.let(::epochSecondsToInstant),
+            positionTime = position?.time?.let(::epochSecondsToInstant),
             satellites = position?.sats_in_view?.takeIf { it > 0 },
             positionHeardAt = receivedAt.takeIf { hasPosition },
             positionChangedAt = receivedAt.takeIf { hasPosition },
@@ -166,6 +171,7 @@ object MeshtasticMapper {
             longitude = if (live.hasPosition) live.longitude else node.longitude,
             altitude = if (live.hasPosition) live.altitude else node.altitude,
             fixTime = if (live.hasPosition) live.fixTime ?: node.fixTime else node.fixTime,
+            positionTime = if (live.hasPosition) live.positionTime ?: node.positionTime else node.positionTime,
             satellites = if (live.hasPosition) live.satellites else node.satellites,
             positionReportedAt = if (live.hasPosition) live.positionHeardAt else node.positionReportedAt,
             positionChangedAt = if (live.hasPosition) positionChangedAt(node, live) else node.positionChangedAt,

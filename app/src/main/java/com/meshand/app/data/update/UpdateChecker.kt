@@ -84,7 +84,7 @@ class UpdateChecker(private val settings: AppSettings, private val scope: Corout
             connection.connectTimeout = 10_000
             connection.readTimeout = 10_000
             connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent", "MeshAnd/${BuildConfig.VERSION_NAME}")
+            connection.setRequestProperty("User-Agent", "Meshander/${BuildConfig.VERSION_NAME}")
             if (connection.responseCode != HttpURLConnection.HTTP_OK) {
                 Log.i(TAG, "Update check: GitHub answered HTTP ${connection.responseCode}")
                 null
@@ -105,7 +105,7 @@ class UpdateChecker(private val settings: AppSettings, private val scope: Corout
 
     companion object {
         val CHECK_EVERY: Duration = Duration.ofHours(1)
-        private const val LATEST_RELEASE_API = "https://api.github.com/repos/mategogiberidze/MeshAnd/releases/latest"
-        private const val RELEASES_PAGE = "https://github.com/mategogiberidze/MeshAnd/releases/latest"
+        private const val LATEST_RELEASE_API = "https://api.github.com/repos/ku8475/Meshander/releases/latest"
+        private const val RELEASES_PAGE = "https://github.com/ku8475/Meshander/releases/latest"
     }
 }

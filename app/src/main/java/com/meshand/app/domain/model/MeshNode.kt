@@ -29,6 +29,8 @@ data class MeshNode(
      * "Timestamp" position flag, which is off by default.
      */
     val fixTime: Instant? = null,
+    /** When the radio built the position packet (`Position.time`, radio clock). */
+    val positionTime: Instant? = null,
     /** When the node last reported its position (phone clock for live packets). */
     val positionReportedAt: Instant? = null,
     /**

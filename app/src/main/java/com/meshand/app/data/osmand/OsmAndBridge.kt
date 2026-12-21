@@ -10,7 +10,10 @@ import android.os.RemoteException
 import android.util.Log
 import android.view.KeyEvent
 import com.meshand.app.domain.NodeColors
+import com.meshand.app.domain.geofence.GeofenceBoundary
+import com.meshand.app.domain.geofence.PredictiveFan
 import com.meshand.app.domain.model.MeshNode
+import kotlin.math.roundToInt
 import com.meshand.app.domain.model.OsmAndStatus
 import com.meshand.app.domain.model.Pin
 import com.meshand.app.domain.model.TrailPoint
@@ -110,6 +113,10 @@ class OsmAndBridge(context: Context) {
     /** Shared pins, drawn on their own layer. */
     @Volatile private var latestPins: List<Pin> = emptyList()
 
+    /** Active geofence boundary and predictive fans rendered via GPX. */
+    @Volatile private var latestBoundary: GeofenceBoundary? = null
+    @Volatile private var latestFans: Map<Long, PredictiveFan> = emptyMap()
+
     /** Pin point ids OsmAnd currently has; only touched on [binderDispatcher]. */
     private var sentPinIds: Set<String> = emptySet()
     private var pinMenuCallbackId = NO_CALLBACK
@@ -126,6 +133,29 @@ class OsmAndBridge(context: Context) {
     private var menuCallbackId = NO_CALLBACK
     private var staleTrailsCleaned = false
     private val importedTrails = HashMap<Long, ImportedTrail>()
+    private var importedBoundary: ImportedBoundary? = null
+    private val importedFans = HashMap<Long, ImportedFan>()
+
+    private data class ImportedBoundary(
+        val boundary: GeofenceBoundary,
+        val firstImportAt: Instant,
+        val followUpDone: Boolean,
+    )
+
+    private data class FanSignature(
+        val apexTime: Instant,
+        val nowMeters: Int,
+        val maxMeters: Int,
+        val isFrozen: Boolean,
+        val shape: com.meshand.app.domain.geofence.FanShape,
+    )
+
+    private data class ImportedFan(
+        val fileName: String,
+        val signature: FanSignature,
+        val firstImportAt: Instant,
+        val followUpDone: Boolean,
+    )
 
     /** What was last sent to OsmAnd for one trail, to skip re-imports when nothing changed. */
     private data class ImportedTrail(
@@ -171,6 +201,8 @@ class OsmAndBridge(context: Context) {
                 pinsLayerCreated = false
                 staleTrailsCleaned = false
                 importedTrails.clear()
+                importedBoundary = null
+                importedFans.clear()
             }
             _status.value = OsmAndStatus.Connecting("Connected, sending nodes")
             syncRequests.trySend(Unit)
@@ -240,7 +272,11 @@ class OsmAndBridge(context: Context) {
                 if (pinMenuCallbackId != NO_CALLBACK) {
                     svc?.removeContextMenuButtons(RemoveContextMenuButtonsParams(PIN_BUTTONS_ID, pinMenuCallbackId))
                 }
-                if (svc != null) importedTrails.keys.toList().forEach { removeTrail(svc, it) }
+                if (svc != null) {
+                    importedTrails.keys.toList().forEach { removeTrail(svc, it) }
+                    removeGeofenceGpx(svc)
+                    importedFans.keys.toList().forEach { removeFanGpx(svc, it) }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Removing layer/widget/menu item failed", e)
             }
@@ -251,6 +287,8 @@ class OsmAndBridge(context: Context) {
             sentPinIds = emptySet()
             pinsLayerCreated = false
             importedTrails.clear()
+            importedBoundary = null
+            importedFans.clear()
         }
         unbind()
         service = null
@@ -273,6 +311,16 @@ class OsmAndBridge(context: Context) {
 
     fun updatePins(pins: List<Pin>) {
         latestPins = pins
+        if (packageName != null) syncRequests.trySend(Unit)
+    }
+
+    fun updateGeofenceBoundary(boundary: GeofenceBoundary?) {
+        latestBoundary = boundary
+        if (packageName != null) syncRequests.trySend(Unit)
+    }
+
+    fun updateFans(fans: Map<Long, PredictiveFan>) {
+        latestFans = fans
         if (packageName != null) syncRequests.trySend(Unit)
     }
 
@@ -443,6 +491,8 @@ class OsmAndBridge(context: Context) {
             registerMenuButtons(svc)
             syncTrails(svc, nodes)
             syncPins(svc, nodes)
+            syncGeofence(svc)
+            syncFans(svc, nodes)
             _status.value = OsmAndStatus.Showing(pkg, specs.size)
         } catch (e: RemoteException) {
             Log.w(TAG, "OsmAnd call failed; will retry on reconnect", e)
@@ -555,10 +605,16 @@ class OsmAndBridge(context: Context) {
             staleTrailsCleaned = true
             val files = ArrayList<AGpxFile>()
             if (svc.getImportedGpx(files)) {
-                files.map { it.fileName }.filter { name -> TRAIL_FILE_PREFIXES.any { name.startsWith(it) } }.forEach {
-                    Log.i(TAG, "Removing leftover trail file $it")
-                    svc.removeGpx(RemoveGpxParams(it))
-                }
+                files.map { it.fileName }
+                    .filter { name ->
+                        TRAIL_FILE_PREFIXES.any { name.startsWith(it) } ||
+                            name.startsWith(OsmAndFanRenderer.FAN_FILE_PREFIX) ||
+                            name == OsmAndFanRenderer.GEOFENCE_FILE_NAME
+                    }
+                    .forEach {
+                        Log.i(TAG, "Removing leftover GPX file $it")
+                        svc.removeGpx(RemoveGpxParams(it))
+                    }
             }
         }
         val shown = _shownTrails.value
@@ -612,6 +668,99 @@ class OsmAndBridge(context: Context) {
         val removed = svc.removeGpx(RemoveGpxParams(file))
         importedTrails.remove(id)
         Log.i(TAG, "Trail $file hidden, file removed=$removed")
+    }
+
+    private fun syncGeofence(svc: IOsmAndAidlInterface) {
+        val boundary = latestBoundary
+        if (boundary == null) {
+            if (importedBoundary != null) removeGeofenceGpx(svc)
+            return
+        }
+        val previous = importedBoundary
+        val changed = previous == null || previous.boundary != boundary
+        if (!changed && previous.followUpDone) return
+        val gpx = OsmAndFanRenderer.buildBoundaryGpx(boundary)
+        val ok = svc.importGpx(
+            ImportGpxParams(
+                gpx,
+                OsmAndFanRenderer.GEOFENCE_FILE_NAME,
+                TrailGpx.colorHex(OsmAndFanRenderer.DEFAULT_BOUNDARY_COLOR),
+                true,
+            ),
+        )
+        val now = Instant.now()
+        val firstImportAt = if (changed) now else previous.firstImportAt
+        val followUpDone = !changed && (
+            previous.followUpDone ||
+                !now.isBefore(firstImportAt.plusMillis(TRAIL_FOLLOW_UP_DELAY.inWholeMilliseconds))
+            )
+        importedBoundary = ImportedBoundary(boundary, firstImportAt, followUpDone)
+        Log.i(TAG, "Geofence ${boundary.name}: import ok=$ok followUpDone=$followUpDone")
+        if (!followUpDone) {
+            scope.launch {
+                delay(TRAIL_FOLLOW_UP_DELAY)
+                syncRequests.trySend(Unit)
+            }
+        }
+    }
+
+    private fun removeGeofenceGpx(svc: IOsmAndAidlInterface) {
+        val file = OsmAndFanRenderer.GEOFENCE_FILE_NAME
+        svc.importGpx(ImportGpxParams(TrailGpx.build("", "", 0, emptyList()), file, "", false))
+        val removed = svc.removeGpx(RemoveGpxParams(file))
+        importedBoundary = null
+        Log.i(TAG, "Geofence $file hidden, file removed=$removed")
+    }
+
+    private fun syncFans(svc: IOsmAndAidlInterface, nodes: List<MeshNode>) {
+        val fans = latestFans
+        (importedFans.keys - fans.keys).forEach { removeFanGpx(svc, it) }
+        for ((id, fan) in fans) {
+            val sig = FanSignature(
+                apexTime = fan.apexTime,
+                nowMeters = fan.nowRadiusMeters.roundToInt(),
+                maxMeters = fan.maxRadiusMeters.roundToInt(),
+                isFrozen = fan.isFrozen,
+                shape = fan.shape,
+            )
+            val previous = importedFans[id]
+            val changed = previous == null || previous.signature != sig
+            if (!changed && previous.followUpDone) continue
+            val node = nodes.firstOrNull { it.id == id }
+            val name = displayName(node, id)
+            val fileName = previous?.fileName ?: fanFileName(name, id, nodes)
+            val color = node?.let(NodeColors::colorFor) ?: NodeColors.colorForId(id)
+            val gpx = OsmAndFanRenderer.buildFanGpx(fan, name, color)
+            val ok = svc.importGpx(ImportGpxParams(gpx, fileName, TrailGpx.colorHex(color), true))
+            val now = Instant.now()
+            val firstImportAt = if (changed) now else previous.firstImportAt
+            val followUpDone = !changed && (
+                previous.followUpDone ||
+                    !now.isBefore(firstImportAt.plusMillis(TRAIL_FOLLOW_UP_DELAY.inWholeMilliseconds))
+                )
+            importedFans[id] = ImportedFan(fileName, sig, firstImportAt, followUpDone)
+            Log.i(TAG, "Fan $fileName: MAX=${sig.maxMeters}m NOW=${sig.nowMeters}m frozen=${sig.isFrozen} ok=$ok")
+            if (!followUpDone) {
+                scope.launch {
+                    delay(TRAIL_FOLLOW_UP_DELAY)
+                    syncRequests.trySend(Unit)
+                }
+            }
+        }
+    }
+
+    private fun removeFanGpx(svc: IOsmAndAidlInterface, id: Long) {
+        val file = importedFans[id]?.fileName ?: return
+        svc.importGpx(ImportGpxParams(TrailGpx.build("", "", 0, emptyList()), file, "", false))
+        val removed = svc.removeGpx(RemoveGpxParams(file))
+        importedFans.remove(id)
+        Log.i(TAG, "Fan $file hidden, file removed=$removed")
+    }
+
+    private fun fanFileName(name: String, id: Long, nodes: List<MeshNode>): String {
+        val clash = nodes.any { it.id != id && displayName(it, it.id) == name }
+        val label = if (clash) "$name (%04x)".format(id and 0xFFFF) else name
+        return OsmAndFanRenderer.fanFileName(label)
     }
 
     private fun displayName(node: MeshNode?, id: Long) =

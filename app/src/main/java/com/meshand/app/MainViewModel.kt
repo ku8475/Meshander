@@ -4,11 +4,16 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.meshand.app.data.settings.ThemeMode
+import com.meshand.app.domain.geofence.FlightEnduranceState
+import com.meshand.app.domain.geofence.GeofenceBoundary
+import com.meshand.app.domain.geofence.NodeGeofenceState
+import com.meshand.app.domain.geofence.PredictiveFan
 import com.meshand.app.domain.model.ChatChannel
 import com.meshand.app.domain.model.ChatMessage
 import com.meshand.app.domain.model.ChatThread
 import com.meshand.app.domain.model.ConnectionStatus
 import com.meshand.app.domain.model.DiscoveredRadio
+import com.meshand.app.domain.model.LatLon
 import com.meshand.app.domain.model.MeshNode
 import com.meshand.app.domain.model.OsmAndStatus
 import com.meshand.app.domain.model.PhoneGpsStatus
@@ -92,6 +97,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val chatMessages: StateFlow<List<ChatMessage>> = graph.chat.messages
     val chatChannels: StateFlow<List<ChatChannel>> = graph.chat.channels
     val chatUnread: StateFlow<Int> = graph.chat.unreadCount
+
+    /** Geofence & ToF state, read straight from [graph.geofence]. */
+    val geofenceBoundary: StateFlow<GeofenceBoundary?> = graph.geofence.boundary
+    val geofenceStates: StateFlow<Map<Long, NodeGeofenceState>> = graph.geofence.nodeStates
+    val enduranceStates: StateFlow<Map<Long, FlightEnduranceState>> = graph.geofence.enduranceStates
+    val activeFans: StateFlow<Map<Long, PredictiveFan>> = graph.geofence.activeFans
+
+    val geofenceAlertsEnabled: StateFlow<Boolean> = graph.settings.geofenceAlertsEnabled
+    val geofenceBufferMeters: StateFlow<Int> = graph.settings.geofenceBufferMeters
+    val defaultEnduranceMinutes: StateFlow<Int> = graph.settings.defaultEnduranceMinutes
+    val glideBufferMeters: StateFlow<Int> = graph.settings.glideBufferMeters
+    val takeoffSpeedMps: StateFlow<Int> = graph.settings.takeoffSpeedMps
 
     /** Every known node, also those not heard for 24 h (names for old conversations). */
     val allNodes: StateFlow<List<MeshNode>> = repository.nodes
@@ -212,4 +229,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setThemeMode(mode: ThemeMode) = graph.settings.setThemeMode(mode)
 
     fun setCheckForUpdates(enabled: Boolean) = graph.settings.setCheckForUpdates(enabled)
+
+    fun loadGeofenceGpx(gpxText: String, fallbackName: String): Result<GeofenceBoundary> =
+        graph.geofence.loadBoundaryFromGpx(gpxText, fallbackName)
+
+    fun setCircleGeofence(name: String, lat: Double, lon: Double, radiusMeters: Double) =
+        graph.geofence.setCircleBoundary(name, LatLon(lat, lon), radiusMeters)
+
+    fun clearGeofence() = graph.geofence.clearBoundary()
+
+    fun setGeofenceAlertsEnabled(enabled: Boolean) = graph.settings.setGeofenceAlertsEnabled(enabled)
+
+    fun setGeofenceBufferMeters(meters: Int) = graph.settings.setGeofenceBufferMeters(meters)
+
+    fun setDefaultEnduranceMinutes(minutes: Int) = graph.settings.setDefaultEnduranceMinutes(minutes)
+
+    fun setGlideBufferMeters(meters: Int) = graph.settings.setGlideBufferMeters(meters)
+
+    fun setTakeoffSpeedMps(speedMps: Int) = graph.settings.setTakeoffSpeedMps(speedMps)
+
+    fun launchTag(nodeId: Long) = graph.geofence.launchTag(nodeId)
+
+    fun resetTagTimer(nodeId: Long) = graph.geofence.resetTagTimer(nodeId)
 }

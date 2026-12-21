@@ -59,5 +59,6 @@ class LocalStore(context: Context) {
         const val TRAILS_FILE = "trails.tsv"
         const val PINS_FILE = "pins.tsv"
         const val CHAT_FILE = "chat.tsv"
+        const val GEOFENCE_FILE = "geofence.tsv"
     }
 }

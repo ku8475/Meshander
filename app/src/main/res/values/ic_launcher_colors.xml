@@ -1,5 +1,5 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Logo background ("Summit", pine). The ember pin colour #F07B4F is inside the icon drawables. -->
-    <color name="ic_launcher_background">#1F5A47</color>
+    <!-- Meshander Blue Steel launcher icon background. -->
+    <color name="ic_launcher_background">#173A56</color>
 </resources>

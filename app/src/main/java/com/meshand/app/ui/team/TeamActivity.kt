@@ -48,6 +48,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.meshand.app.MainActivity
 import com.meshand.app.R
 import com.meshand.app.domain.PositionAge
+import com.meshand.app.domain.geofence.FlightEnduranceState
+import com.meshand.app.domain.geofence.GeofenceZoneState
+import com.meshand.app.domain.geofence.NodeGeofenceState
 import com.meshand.app.domain.model.ChatThread
 import com.meshand.app.domain.model.ConnectionStatus
 import com.meshand.app.domain.model.MeshNode
@@ -65,6 +68,7 @@ import com.meshand.app.ui.theme.warning
 import kotlinx.coroutines.delay
 import java.time.Duration
 import java.time.Instant
+import java.util.Locale
 
 /**
  * "Meshtastic team", opened from OsmAnd (map widget or side-menu item) or from MeshAnd: the
@@ -88,6 +92,8 @@ class TeamActivity : ComponentActivity() {
                 val pins by graph.pins.pins.collectAsStateWithLifecycle()
                 val status by graph.client.status.collectAsStateWithLifecycle()
                 val osmAnd by graph.osmAnd.status.collectAsStateWithLifecycle()
+                val geofenceStates by graph.geofence.nodeStates.collectAsStateWithLifecycle()
+                val enduranceStates by graph.geofence.enduranceStates.collectAsStateWithLifecycle()
                 val now by produceState(Instant.now()) {
                     while (true) {
                         delay(1_000)
@@ -165,6 +171,10 @@ class TeamActivity : ComponentActivity() {
                                     }
                                 },
                                 onResetTrail = { graph.trails.reset(it.node.id) },
+                                geofenceStates = geofenceStates,
+                                enduranceStates = enduranceStates,
+                                onLaunchTag = { graph.geofence.launchTag(it.node.id) },
+                                onResetTagTimer = { graph.geofence.resetTagTimer(it.node.id) },
                                 onMessage = { member ->
                                     startActivity(
                                         Intent(this@TeamActivity, MainActivity::class.java)
@@ -193,7 +203,7 @@ class TeamActivity : ComponentActivity() {
 
     companion object {
         /** Opened by OsmAnd's side-menu item (ACTION_VIEW). */
-        const val DEEP_LINK = "meshand://team"
+        const val DEEP_LINK = "meshander://team"
     }
 }
 
@@ -228,6 +238,10 @@ private fun TeamList(
     trailShown: (TeamMember) -> Boolean,
     onTrail: (TeamMember) -> Unit,
     onResetTrail: (TeamMember) -> Unit,
+    geofenceStates: Map<Long, NodeGeofenceState>,
+    enduranceStates: Map<Long, FlightEnduranceState>,
+    onLaunchTag: (TeamMember) -> Unit,
+    onResetTagTimer: (TeamMember) -> Unit,
     onMessage: (TeamMember) -> Unit,
     onOpenMeshAnd: () -> Unit,
 ) {
@@ -274,6 +288,10 @@ private fun TeamList(
                 trailShown = trailShown(member),
                 onTrail = { onTrail(member) },
                 onResetTrail = { onResetTrail(member) },
+                geofenceState = geofenceStates[member.node.id],
+                enduranceState = enduranceStates[member.node.id],
+                onLaunchTag = { onLaunchTag(member) },
+                onResetTagTimer = { onResetTagTimer(member) },
                 onMessage = { onMessage(member) },
             )
         }
@@ -294,9 +312,15 @@ private fun MemberCard(
     trailShown: Boolean,
     onTrail: () -> Unit,
     onResetTrail: () -> Unit,
+    geofenceState: NodeGeofenceState?,
+    enduranceState: FlightEnduranceState?,
+    onLaunchTag: () -> Unit,
+    onResetTagTimer: () -> Unit,
     onMessage: () -> Unit,
 ) {
     val node = member.node
+    val isOutside = geofenceState?.zoneState == GeofenceZoneState.OUTSIDE
+    val tofLabel = formatTofLabel(enduranceState, now)
     SectionCard {
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ColorDot(node, Modifier.padding(top = 6.dp))
@@ -309,9 +333,18 @@ private fun MemberCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (isOutside) {
+                    Text(
+                        "OUTSIDE GEOFENCE",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
                 HintText(
                     listOfNotNull(
                         positionAge(node, now),
+                        tofLabel,
                         node.lastSeen?.let { "heard ${formatAgo(Duration.between(it, now).seconds)}" },
                         node.batteryLevel?.let { if (it > 100) "powered" else "battery $it%" },
                     ).joinToString(" · "),
@@ -341,6 +374,11 @@ private fun MemberCard(
                 label = { Text(if (trailPoints > 0) "Trail · $trailPoints" else "Trail") },
             )
             if (trailPoints > 0) TextButton(onClick = onResetTrail) { Text("Reset") }
+            if (enduranceState?.launchTime != null) {
+                TextButton(onClick = onResetTagTimer) { Text("Reset timer") }
+            } else {
+                TextButton(onClick = onLaunchTag) { Text("Launch") }
+            }
             Spacer(Modifier.weight(1f))
             FilterChip(
                 selected = watched,
@@ -350,6 +388,14 @@ private fun MemberCard(
             )
         }
     }
+}
+
+private fun formatTofLabel(state: FlightEnduranceState?, now: Instant): String? {
+    val launch = state?.launchTime ?: return null
+    val remSec = (state.totalSeconds - Duration.between(launch, now).seconds).coerceAtLeast(0L)
+    val mm = remSec / 60
+    val ss = remSec % 60
+    return if (remSec == 0L) "ToF 0:00 · FROZEN" else String.format(Locale.US, "ToF %d:%02d", mm, ss)
 }
 
 /** "position 4 min old", flagged when the radio keeps re-sending an old position. */

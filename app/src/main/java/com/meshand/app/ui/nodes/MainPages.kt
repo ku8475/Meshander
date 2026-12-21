@@ -42,6 +42,10 @@ import com.meshand.app.data.meshtastic.RadioInfoMapper
 import com.meshand.app.domain.Geo
 import com.meshand.app.domain.GpsHealth
 import com.meshand.app.domain.PositionAge
+import com.meshand.app.domain.geofence.FlightEnduranceState
+import com.meshand.app.domain.geofence.GeofenceBoundary
+import com.meshand.app.domain.geofence.GeofenceZoneState
+import com.meshand.app.domain.geofence.NodeGeofenceState
 import com.meshand.app.domain.model.ConnectionStatus
 import com.meshand.app.domain.model.MeshNode
 import com.meshand.app.domain.model.OsmAndStatus
@@ -93,6 +97,8 @@ fun StatusPage(
     onOpenTeam: () -> Unit,
     onOpenNodes: () -> Unit,
     onOpenPins: () -> Unit,
+    geofenceBoundary: GeofenceBoundary? = null,
+    breachedCount: Int = 0,
 ) {
     val now = rememberNow()
     LazyColumn(
@@ -117,6 +123,15 @@ fun StatusPage(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 OverviewRow("Pins", if (pinCount == 0) "none shared yet" else "$pinCount shared in the last 24 h", onOpenPins)
+                if (geofenceBoundary != null) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val gfDetail = if (breachedCount > 0) {
+                        "${geofenceBoundary.name} · $breachedCount OUTSIDE"
+                    } else {
+                        "${geofenceBoundary.name} · all inside"
+                    }
+                    OverviewRow("Geofence", gfDetail, onOpenNodes)
+                }
             }
         }
         if (radioInfo != null) item { RadioInfoCard(radioInfo, now) }
@@ -304,6 +319,10 @@ fun NodesPage(
     osmAndShowing: Boolean,
     onShowOnOsmAnd: (MeshNode) -> Unit,
     onMessage: (MeshNode) -> Unit,
+    geofenceStates: Map<Long, NodeGeofenceState> = emptyMap(),
+    enduranceStates: Map<Long, FlightEnduranceState> = emptyMap(),
+    onLaunchTag: (Long) -> Unit = {},
+    onResetTagTimer: (Long) -> Unit = {},
 ) {
     val now = rememberNow()
     var query by rememberSaveable { mutableStateOf("") }
@@ -348,6 +367,10 @@ fun NodesPage(
                 now,
                 onShowOnOsmAnd = if (osmAndShowing && node.hasPosition) ({ onShowOnOsmAnd(node) }) else null,
                 onMessage = if (node.isOwnNode) null else ({ onMessage(node) }),
+                geofenceState = geofenceStates[node.id],
+                enduranceState = enduranceStates[node.id],
+                onLaunchTag = { onLaunchTag(node.id) },
+                onResetTagTimer = { onResetTagTimer(node.id) },
             )
         }
     }
@@ -355,8 +378,18 @@ fun NodesPage(
 
 /** One line per node; tap for details. */
 @Composable
-private fun NodeCard(node: MeshNode, now: Instant, onShowOnOsmAnd: (() -> Unit)?, onMessage: (() -> Unit)?) {
+private fun NodeCard(
+    node: MeshNode,
+    now: Instant,
+    onShowOnOsmAnd: (() -> Unit)?,
+    onMessage: (() -> Unit)?,
+    geofenceState: NodeGeofenceState?,
+    enduranceState: FlightEnduranceState?,
+    onLaunchTag: () -> Unit,
+    onResetTagTimer: () -> Unit,
+) {
     var expanded by rememberSaveable(node.id) { mutableStateOf(false) }
+    val isOutside = geofenceState?.zoneState == GeofenceZoneState.OUTSIDE
     SectionCard(Modifier.animateContentSize().clickable { expanded = !expanded }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ColorDot(node)
@@ -367,15 +400,20 @@ private fun NodeCard(node: MeshNode, now: Instant, onShowOnOsmAnd: (() -> Unit)?
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (isOutside) {
+                Text("OUTSIDE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+            }
             if (node.isOwnNode) {
                 Text("this radio", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             } else {
                 node.lastSeen?.let { HintText(formatAgo(Duration.between(it, now).seconds)) }
             }
         }
+        val tofText = if (!node.isOwnNode) formatTofBadge(enduranceState, now) else null
         HintText(
             listOfNotNull(
                 positionAgeText(node, now),
+                tofText,
                 node.batteryLevel?.let { if (it == MeshNode.BATTERY_POWERED) "powered" else "battery $it%" },
                 node.hopsAway?.let { if (it == 0) "direct" else "$it hop(s)" },
             ).joinToString(" · "),
@@ -393,9 +431,24 @@ private fun NodeCard(node: MeshNode, now: Instant, onShowOnOsmAnd: (() -> Unit)?
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onMessage != null) OutlinedButton(onClick = onMessage) { Text("Message") }
                 if (onShowOnOsmAnd != null) TextButton(onClick = onShowOnOsmAnd) { Text("Show on OsmAnd") }
+                if (!node.isOwnNode) {
+                    if (enduranceState?.launchTime != null) {
+                        TextButton(onClick = onResetTagTimer) { Text("Reset timer") }
+                    } else {
+                        TextButton(onClick = onLaunchTag) { Text("Launch") }
+                    }
+                }
             }
         }
     }
+}
+
+private fun formatTofBadge(state: FlightEnduranceState?, now: Instant): String? {
+    val launch = state?.launchTime ?: return null
+    val remSec = (state.totalSeconds - Duration.between(launch, now).seconds).coerceAtLeast(0L)
+    val mm = remSec / 60
+    val ss = remSec % 60
+    return if (remSec == 0L) "ToF 0:00 · FROZEN" else String.format(Locale.US, "ToF %d:%02d", mm, ss)
 }
 
 @Composable

@@ -5,13 +5,18 @@ import com.meshand.app.data.meshtastic.LiveUpdate
 import com.meshand.app.data.meshtastic.MeshtasticClient
 import com.meshand.app.data.meshtastic.MeshtasticMapper
 import com.meshand.app.domain.TeamRules
+import com.meshand.app.domain.geofence.PositionFix
 import com.meshand.app.domain.model.MeshNode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
@@ -41,11 +46,17 @@ class NodeRepository(
 ) {
     private val baseNodes = MutableStateFlow<Map<Long, MeshNode>>(emptyMap())
     private val liveUpdates = MutableStateFlow<Map<Long, LiveUpdate>>(emptyMap())
-    private val ownNodeId = MutableStateFlow<Long?>(null)
+    private val _ownNodeId = MutableStateFlow<Long?>(null)
+    val ownNodeId: StateFlow<Long?> = _ownNodeId.asStateFlow()
+
+    private val _positionFixes = MutableSharedFlow<PositionFix>(extraBufferCapacity = 64)
+
+    /** Live position fixes as they arrive over the radio, preserving GPS/radio timestamps. */
+    val positionFixes: SharedFlow<PositionFix> = _positionFixes.asSharedFlow()
 
     /** All known nodes, most recently heard first. */
     val nodes: StateFlow<List<MeshNode>> =
-        combine(baseNodes, liveUpdates, ownNodeId) { base, live, own ->
+        combine(baseNodes, liveUpdates, _ownNodeId) { base, live, own ->
             (base.keys + live.keys).map { id -> MeshtasticMapper.merge(id, base[id], live[id], own) }
                 .sortedWith(compareByDescending<MeshNode> { it.isOwnNode }.thenByDescending { it.lastSeen })
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -75,7 +86,7 @@ class NodeRepository(
                     Log.i(TAG, "Different radio selected; clearing node list")
                     baseNodes.value = emptyMap()
                     liveUpdates.value = emptyMap()
-                    ownNodeId.value = null
+                    _ownNodeId.value = null
                 }
                 if (radio != null) lastRadioAddress = radio.address
             }
@@ -91,7 +102,7 @@ class NodeRepository(
     private suspend fun observe(session: RadioClient) = kotlinx.coroutines.coroutineScope {
         launch {
             session.ownNode.collect { info ->
-                if (info != null) ownNodeId.value = MeshtasticMapper.nodeNumToLong(info.num)
+                if (info != null) _ownNodeId.value = MeshtasticMapper.nodeNumToLong(info.num)
             }
         }
         launch {
@@ -111,6 +122,18 @@ class NodeRepository(
                         "Position update received: !%08x lat=%.5f lon=%.5f alt=%s snr=%s hops=%s".format(
                             update.nodeId, update.latitude, update.longitude,
                             update.altitude, update.snr, update.hopsAway,
+                        ),
+                    )
+                    val fixTime = plausibleFixTime(update.fixTime, update.heardAt)
+                        ?: plausibleFixTime(update.positionTime, update.heardAt)
+                    _positionFixes.tryEmit(
+                        PositionFix(
+                            nodeId = update.nodeId,
+                            latitude = update.latitude!!,
+                            longitude = update.longitude!!,
+                            altitude = update.altitude,
+                            fixTime = fixTime,
+                            receivedAt = update.heardAt,
                         ),
                     )
                 } else if (packet.decoded?.portnum == PortNum.POSITION_APP) {
@@ -165,10 +188,17 @@ class NodeRepository(
         }
     }
 
+    private fun plausibleFixTime(time: Instant?, receivedAt: Instant): Instant? =
+        time?.takeIf { it.isAfter(PLAUSIBLE_AFTER) && !it.isAfter(receivedAt.plusSeconds(300)) }
+
     private fun mapSafely(info: NodeInfo): MeshNode? = try {
         MeshtasticMapper.toMeshNode(info, ownNodeNum = null)
     } catch (e: Exception) {
         Log.w(TAG, "Failed to map NodeInfo num=0x${info.num.toUInt().toString(16)}", e)
         null
+    }
+
+    private companion object {
+        val PLAUSIBLE_AFTER: Instant = Instant.parse("2020-01-01T00:00:00Z")
     }
 }

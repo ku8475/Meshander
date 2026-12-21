@@ -4,6 +4,22 @@ What changed in each MeshAnd version. The section for a version becomes the desc
 [GitHub Release](https://github.com/mategogiberidze/MeshAnd/releases), so write it for people
 using the app, not for developers.
 
+## 0.4.0
+
+**Meshander** — fork of [MeshAnd](https://github.com/mategogiberidze/MeshAnd) adding Geofence Breach Alerts, RC Predictive Time-of-Flight (ToF) Search Fans in OsmAnd, and a custom Blue Steel launcher icon.
+
+### New
+
+- **Rebranded as Meshander** (`com.meshander.app`, can be installed alongside upstream MeshAnd) with a custom Blue Steel launcher icon.
+- **Geofence breach alerts.** Load a custom `.gpx` polygon boundary or configure a circular geofence right in **Settings → Geofence & flight tracking** (pre-filled with your radio's current position). Pushes the boundary to OsmAnd as a persistent GPX overlay and fires a high-priority sound + vibration alert after passing anti-jitter hysteresis (2 consecutive outside fixes or configurable buffer margin).
+- **Flight endurance tracking (ToF).** Per-tag endurance budget (default 10 min) with automatic launch detection from GPS `fixTime` ground speed (default 12 m/s) plus manual **Launch** / **Reset timer** buttons per tag on the Nodes and Team screens.
+- **Predictive search fan in OsmAnd.** After 2–3 outside fixes, computes a dead-reckoning search cone (70/30 weighted bearing & speed on 3 points, dynamic half-angle, `< 20 m` jitter-floor circle fallback) capped by remaining endurance plus glide buffer. Renders perimeter, concentric ToF bands, advancing **NOW** arc (`±15%` cushion), and centerline `<wpt>` labels every 30 seconds, freezing when remaining endurance reaches `0:00`.
+
+### Installing
+
+- Download and install **Meshander-0.4.0.apk** on Android 7 or newer.
+- In OsmAnd, open **Menu → Plugins** and enable **Meshander**.
+
 ## 0.3.0
 
 Chat, phone GPS for your radio, and radio details.

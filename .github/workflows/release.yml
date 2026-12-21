@@ -3,8 +3,7 @@ name: Release
 # Push a tag matching the app version to publish a signed APK as a GitHub Release:
 #   git tag v0.4.1 && git push origin v0.4.1
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write # create the GitHub Release

@@ -1,5 +1,44 @@
 <div align="center">
 
+<img alt="Meshander" src="docs/images/meshander-icon.png" width="160">
+
+# Meshander
+
+### Your Meshtastic RC fleet, live on the OsmAnd map — with geofence breach alerts & predictive Time-of-Flight search fans.<br>No internet. No mobile coverage. No extra app to juggle.
+
+[![Latest release](https://img.shields.io/github/v/release/ku8475/Meshander?color=163B59&label=release)](https://github.com/ku8475/Meshander/releases/latest)
+[![CI](https://github.com/ku8475/Meshander/actions/workflows/ci.yml/badge.svg)](https://github.com/ku8475/Meshander/actions/workflows/ci.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-163B59)](LICENSE)
+![Android 7+](https://img.shields.io/badge/Android-7%2B-3DDC84?logo=android&logoColor=white)
+
+**[Download the APK](https://github.com/ku8475/Meshander/releases/latest)** ·
+[What's new](CHANGELOG.md) ·
+[Upstream MeshAnd](https://github.com/mategogiberidze/MeshAnd) ·
+[Set up your radios](docs/radio-setup.md)
+
+</div>
+
+<br>
+
+**Meshander** (`com.meshander.app`) is a GPL-3.0 fork of [mategogiberidze/MeshAnd](https://github.com/mategogiberidze/MeshAnd) built for tracking RC aircraft fleets over Meshtastic and OsmAnd. It adds:
+
+- **Geofence breach alerts** — Load any `.gpx` track/route/waypoint polygon via the Android file picker or define a **circle boundary** (pre-filled with your radio's current coordinates + radius) in **Settings → Geofence & flight tracking**. Displays the boundary in OsmAnd and fires a high-priority sound + vibration alert after passing anti-jitter hysteresis.
+- **Flight endurance (ToF) timers** — Configurable per-tag endurance budget (default 10 min) with automatic takeoff detection from GPS `fixTime` ground speed and manual **Launch / Reset timer** buttons per tag.
+- **Predictive search fan** — After 2–3 outside fixes, renders a dead-reckoning search cone (70/30 weighted bearing & speed, dynamic half-angle, `< 20 m` jitter-floor circle fallback) with concentric ToF bands, an advancing **NOW** arc (`±15%` cushion), and centerline `<wpt>` labels in OsmAnd. Updates every 30 seconds and freezes the outer perimeter when remaining endurance hits `0:00`.
+
+### Quick Install on Android
+
+1. Tap **[Download the APK](https://github.com/ku8475/Meshander/releases/latest)** and install `Meshander-0.4.0.apk` (Android 7+).
+2. Connect your Meshtastic base station over Bluetooth.
+3. Turn on **Show on OsmAnd**, then open **OsmAnd → Menu → Plugins** and enable **Meshander**.
+4. Open **Settings → Geofence & flight tracking** to **Set circle** or **Load .gpx**.
+
+---
+
+*Original MeshAnd README follows below.*
+
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/wordmark-dark.svg">
   <img alt="MeshAnd" src="docs/images/wordmark-light.svg" width="320">

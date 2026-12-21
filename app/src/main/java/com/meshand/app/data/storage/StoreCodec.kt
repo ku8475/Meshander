@@ -1,8 +1,10 @@
 package com.meshand.app.data.storage
 
+import com.meshand.app.domain.geofence.GeofenceBoundary
 import com.meshand.app.domain.model.ChatChannel
 import com.meshand.app.domain.model.ChatMessage
 import com.meshand.app.domain.model.ChatThread
+import com.meshand.app.domain.model.LatLon
 import com.meshand.app.domain.model.Pin
 import com.meshand.app.domain.model.TrailPoint
 import java.time.Instant
@@ -15,6 +17,7 @@ object StoreCodec {
     private const val TRAILS_HEADER = "# MeshAnd trails v1"
     private const val PINS_HEADER = "# MeshAnd pins v1"
     private const val CHAT_HEADER = "# MeshAnd chat v1"
+    private const val GEOFENCE_HEADER = "# MeshAnd geofence v1"
 
     /** Saved chat: the messages (oldest first) and the radio's channel names. */
     data class Chat(val messages: List<ChatMessage>, val channels: List<ChatChannel>)
@@ -118,6 +121,57 @@ object StoreCodec {
             }
         }
         return Chat(messages, channels)
+    }
+
+    fun encodeGeofence(boundary: GeofenceBoundary): String = buildString {
+        appendLine(GEOFENCE_HEADER)
+        when (boundary) {
+            is GeofenceBoundary.Circle -> {
+                append("CIRCLE\t").append(escape(boundary.name)).append('\t')
+                append(boundary.center.latitude).append('\t')
+                append(boundary.center.longitude).append('\t')
+                appendLine(boundary.radiusMeters)
+            }
+            is GeofenceBoundary.Polygon -> {
+                append("POLYGON\t").appendLine(escape(boundary.name))
+                for (v in boundary.vertices) {
+                    append("V\t").append(v.latitude).append('\t').appendLine(v.longitude)
+                }
+            }
+        }
+    }
+
+    fun decodeGeofence(text: String): GeofenceBoundary? {
+        var name: String? = null
+        var isPolygon = false
+        val vertices = ArrayList<LatLon>()
+        for (line in text.lineSequence()) {
+            if (line.isBlank() || line.startsWith("#")) continue
+            val f = line.split('\t')
+            when (f[0]) {
+                "CIRCLE" -> if (f.size >= 5) {
+                    val circleName = unescape(f[1]).ifEmpty { "Geofence" }
+                    val lat = f[2].toDoubleOrNull() ?: return null
+                    val lon = f[3].toDoubleOrNull() ?: return null
+                    val radius = f[4].toDoubleOrNull()?.takeIf { it > 0.0 } ?: return null
+                    return GeofenceBoundary.Circle(circleName, LatLon(lat, lon), radius)
+                }
+                "POLYGON" -> if (f.size >= 2) {
+                    isPolygon = true
+                    name = unescape(f[1]).ifEmpty { "Geofence" }
+                }
+                "V" -> if (f.size >= 3) {
+                    val lat = f[1].toDoubleOrNull() ?: continue
+                    val lon = f[2].toDoubleOrNull() ?: continue
+                    vertices.add(LatLon(lat, lon))
+                }
+            }
+        }
+        return if (isPolygon && vertices.size >= 3) {
+            GeofenceBoundary.Polygon(name ?: "Geofence", vertices)
+        } else {
+            null
+        }
     }
 
     private fun escape(s: String) = s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")

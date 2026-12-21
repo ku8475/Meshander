@@ -80,7 +80,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data
                     android:host="team"
-                    android:scheme="meshand" />
+                    android:scheme="meshander" />
             </intent-filter>
         </activity>
 
