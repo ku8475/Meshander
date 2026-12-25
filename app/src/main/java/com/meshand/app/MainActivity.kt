@@ -46,6 +46,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.meshand.app.data.flight.AndroidWarningPresenter
+import com.meshand.app.data.flight.WaveLifecycleState
 import com.meshand.app.domain.ChatRules
 import com.meshand.app.domain.geofence.GeofenceBoundary
 import com.meshand.app.domain.geofence.GeofenceZoneState
@@ -59,6 +61,8 @@ import com.meshand.app.ui.chat.ChatListPage
 import com.meshand.app.ui.chat.ConversationPage
 import com.meshand.app.ui.common.UpdateBanner
 import com.meshand.app.ui.connection.ConnectionScreen
+import com.meshand.app.ui.flights.FlightNotificationTarget
+import com.meshand.app.ui.flights.FlightsLiveHost
 import com.meshand.app.ui.nodes.NodesPage
 import com.meshand.app.ui.nodes.PinsPage
 import com.meshand.app.ui.nodes.StatusPage
@@ -72,6 +76,8 @@ class MainActivity : ComponentActivity() {
 
     /** Conversation to open, from a message notification or the team list. */
     private var pendingChat by mutableStateOf<String?>(null)
+    /** Flight screen trigger from a warning notification tap. */
+    private var pendingOpenFlights by mutableStateOf(false)
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -97,6 +103,57 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) importGeofenceFromUri(uri)
         }
+
+    private val rosterPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) importRosterFromUri(uri)
+        }
+
+    private val exportGpxLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/gpx+xml")) { uri ->
+            if (uri != null) writeExportToUri(uri, viewModel.exportMeasuredGpx(), "GPX")
+        }
+
+    private val exportCsvLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+            if (uri != null) writeExportToUri(uri, viewModel.exportMeasuredCsv(), "CSV")
+        }
+
+    private fun importRosterFromUri(uri: Uri) {
+        try {
+            val text = contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
+                ?: run {
+                    Toast.makeText(this, "Could not read selected roster CSV", Toast.LENGTH_LONG).show()
+                    return
+                }
+            viewModel.loadRosterCsv(text).onSuccess { roster ->
+                Toast.makeText(
+                    this,
+                    "Locked roster ${roster.rosterRev} (${roster.entries.size} airframes)",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }.onFailure { err ->
+                Toast.makeText(this, err.message ?: "Invalid roster CSV", Toast.LENGTH_LONG).show()
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Failed to read roster CSV: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun writeExportToUri(uri: Uri, content: String, kind: String) {
+        try {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: run {
+                Toast.makeText(this, "Could not open export destination", Toast.LENGTH_LONG).show()
+                return
+            }
+            Toast.makeText(this, "Exported measured $kind", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Failed to export $kind: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
 
     private fun importGeofenceFromUri(uri: Uri) {
         try {
@@ -203,6 +260,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             viewModel.autoConnect()
             pendingChat = intent.getStringExtra(EXTRA_OPEN_CHAT)
+            handleFlightIntent(intent)
         }
         setContent {
             MeshAndTheme {
@@ -214,8 +272,11 @@ class MainActivity : ComponentActivity() {
                 val chatUnread by viewModel.chatUnread.collectAsStateWithLifecycle()
                 val allNodes by viewModel.allNodes.collectAsStateWithLifecycle()
                 val geofenceBoundary by viewModel.geofenceBoundary.collectAsStateWithLifecycle()
+                val roster by viewModel.roster.collectAsStateWithLifecycle()
+                val pipelineStats by viewModel.pipelineStats.collectAsStateWithLifecycle()
                 val geofenceStates by viewModel.geofenceStates.collectAsStateWithLifecycle()
                 val enduranceStates by viewModel.enduranceStates.collectAsStateWithLifecycle()
+                val flightState by viewModel.flightState.collectAsStateWithLifecycle()
                 val geofenceAlertsEnabled by viewModel.geofenceAlertsEnabled.collectAsStateWithLifecycle()
                 val geofenceBufferMeters by viewModel.geofenceBufferMeters.collectAsStateWithLifecycle()
                 val defaultEnduranceMinutes by viewModel.defaultEnduranceMinutes.collectAsStateWithLifecycle()
@@ -226,20 +287,31 @@ class MainActivity : ComponentActivity() {
                 val breachedCount = geofenceStates.values.count { it.zoneState == GeofenceZoneState.OUTSIDE }
                 val ownPosition = state.nodes.firstOrNull { it.isOwnNode && it.hasPosition }?.let { LatLon(it.latitude!!, it.longitude!!) }
                 var tab by rememberSaveable { mutableStateOf(Tab.Radio) }
+                var showFlights by rememberSaveable { mutableStateOf(false) }
+                var showWaveManageDialog by remember { mutableStateOf(false) }
                 // The open conversation on the Chat tab (ChatThread.key), or null for the list.
                 var chatKey by rememberSaveable { mutableStateOf<String?>(null) }
                 val chatThread = chatKey?.let(ChatThread::fromKey)
-                val inConversation = tab == Tab.Chat && chatThread != null
+                val inConversation = !showFlights && tab == Tab.Chat && chatThread != null
                 var confirmDelete by remember { mutableStateOf(false) }
                 LaunchedEffect(pendingChat) {
                     pendingChat?.let {
+                        showFlights = false
                         chatKey = it
                         tab = Tab.Chat
                         pendingChat = null
                     }
                 }
-                // Back from another page returns to Radio before leaving the app; in a conversation, to the list.
-                BackHandler(enabled = tab != Tab.Radio) { tab = Tab.Radio }
+                LaunchedEffect(pendingOpenFlights) {
+                    if (pendingOpenFlights) {
+                        showFlights = true
+                        tab = Tab.Radio
+                        pendingOpenFlights = false
+                    }
+                }
+                // Back from Flights or another page returns to Radio before leaving the app.
+                BackHandler(enabled = showFlights) { showFlights = false }
+                BackHandler(enabled = !showFlights && tab != Tab.Radio) { tab = Tab.Radio }
                 BackHandler(enabled = inConversation) { chatKey = null }
                 val openChat = { thread: ChatThread ->
                     chatKey = thread.key
@@ -256,26 +328,35 @@ class MainActivity : ComponentActivity() {
                             title = {
                                 Text(
                                     when {
+                                        showFlights -> "Flights"
                                         chatThread != null && inConversation -> ChatRules.title(chatThread, chatChannels, allNodes)
-                                        tab == Tab.Radio -> "Meshander"
+                                        tab == Tab.Radio -> "Bloodhound"
                                         else -> tab.label
                                     },
                                     maxLines = 1,
                                 )
                             },
                             navigationIcon = {
-                                if (inConversation) {
+                                if (showFlights) {
+                                    IconButton(onClick = { showFlights = false }) {
+                                        Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Back to Radio")
+                                    }
+                                } else if (inConversation) {
                                     IconButton(onClick = { chatKey = null }) {
                                         Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "All conversations")
                                     }
                                 }
                             },
                             actions = {
-                                if (inConversation && chatMessages.any { it.thread == chatThread }) {
+                                if (showFlights && flightState.lifecycle != WaveLifecycleState.INACTIVE) {
+                                    IconButton(onClick = { showWaveManageDialog = true }) {
+                                        Icon(painterResource(R.drawable.ic_settings), contentDescription = "Wave and receiver settings")
+                                    }
+                                } else if (inConversation && chatMessages.any { it.thread == chatThread }) {
                                     IconButton(onClick = { confirmDelete = true }) {
                                         Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete conversation")
                                     }
-                                } else if (connected) {
+                                } else if (!showFlights && connected) {
                                     IconButton(onClick = openTeam) {
                                         Icon(painterResource(R.drawable.ic_group), contentDescription = "Team list")
                                     }
@@ -285,8 +366,8 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     bottomBar = {
-                        // A conversation gets the whole height (and the keyboard sits where the bar was).
-                        if (!inConversation) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
+                        // A conversation or Flights gets the full height.
+                        if (!inConversation && !showFlights) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
                             Tab.entries.forEach { t ->
                                 NavigationBarItem(
                                     selected = tab == t,
@@ -315,7 +396,15 @@ class MainActivity : ComponentActivity() {
                                 onLater = applicationContext.graph.updates::dismiss,
                             )
                         }
-                        when (tab) {
+                        if (showFlights) {
+                            FlightsLiveHost(
+                                viewModel = viewModel,
+                                radioInfo = radioInfo,
+                                showManageDialog = showWaveManageDialog,
+                                onDismissManageDialog = { showWaveManageDialog = false },
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else when (tab) {
                             Tab.Radio -> if (connected) {
                                 StatusPage(
                                     status = status,
@@ -332,6 +421,26 @@ class MainActivity : ComponentActivity() {
                                     onOpenPins = { tab = Tab.Pins },
                                     geofenceBoundary = geofenceBoundary,
                                     breachedCount = breachedCount,
+                                    roster = roster,
+                                    pipelineStats = pipelineStats,
+                                    onLockFleet = {
+                                        viewModel.lockActiveFleet().onSuccess { locked ->
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "ARMED ${locked.rosterRev} (${locked.entries.size} tags)",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                err.message ?: "Could not lock fleet",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    },
+                                    onClearRoster = viewModel::clearRoster,
+                                    flightState = flightState,
+                                    onOpenFlights = { showFlights = true },
                                 )
                             } else {
                                 ConnectionScreen(
@@ -348,6 +457,8 @@ class MainActivity : ComponentActivity() {
                                     onCancel = viewModel::disconnect,
                                     skipNodeDb = skipNodeDb,
                                     onSkipNodeDbChange = viewModel::setSkipNodeDb,
+                                    flightState = flightState,
+                                    onOpenFlights = { showFlights = true },
                                 )
                             }
                             Tab.Nodes -> NodesPage(
@@ -422,6 +533,11 @@ class MainActivity : ComponentActivity() {
                                 onSetCircleGeofence = viewModel::setCircleGeofence,
                                 onSetSquareGeofence = viewModel::setSquareGeofence,
                                 onClearGeofence = viewModel::clearGeofence,
+                                roster = roster,
+                                onLoadRosterCsv = { rosterPickerLauncher.launch(arrayOf("*/*")) },
+                                onClearRoster = viewModel::clearRoster,
+                                onExportMeasuredGpx = { exportGpxLauncher.launch("bloodhound_measured.gpx") },
+                                onExportMeasuredCsv = { exportCsvLauncher.launch("bloodhound_measured.csv") },
                             )
                         }
                     }
@@ -449,6 +565,26 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.getStringExtra(EXTRA_OPEN_CHAT)?.let { pendingChat = it }
+        handleFlightIntent(intent)
+    }
+
+    private fun handleFlightIntent(intent: Intent) {
+        if (!intent.getBooleanExtra(AndroidWarningPresenter.EXTRA_OPEN_FLIGHTS, false)) return
+        val waveId = intent.getStringExtra(AndroidWarningPresenter.EXTRA_FLIGHT_WAVE_ID).orEmpty()
+        val stationId = intent.getStringExtra(AndroidWarningPresenter.EXTRA_FLIGHT_STATION_ID).orEmpty()
+        if (waveId.isNotBlank() && stationId.isNotBlank()) {
+            viewModel.queueFlightDeepLink(
+                FlightNotificationTarget(
+                    waveId = waveId,
+                    stationId = stationId,
+                    incidentKey = intent.getStringExtra(AndroidWarningPresenter.EXTRA_FLIGHT_INCIDENT_KEY),
+                    nodeId = intent.getStringExtra(AndroidWarningPresenter.EXTRA_FLIGHT_NODE_ID),
+                    flightId = intent.getStringExtra(AndroidWarningPresenter.EXTRA_FLIGHT_ID),
+                    isGroupSummary = intent.getBooleanExtra(AndroidWarningPresenter.EXTRA_FLIGHT_GROUP_SUMMARY, false),
+                ),
+            )
+        }
+        pendingOpenFlights = true
     }
 
     override fun onResume() {

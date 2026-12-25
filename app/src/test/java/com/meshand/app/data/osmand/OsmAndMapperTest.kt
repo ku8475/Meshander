@@ -21,11 +21,12 @@ class OsmAndMapperTest {
         lat: Double? = 41.7151,
         lon: Double? = 44.8271,
         lastSeen: Instant? = now.minusSeconds(60),
+        fixTime: Instant? = now.minusSeconds(60),
         own: Boolean = false,
     ) = MeshNode(
         id = 0x12345678L, shortName = "GIO", longName = "Giorgi",
         latitude = lat, longitude = lon, altitude = 850, batteryLevel = 78,
-        snr = 7.5f, hopsAway = 1, lastSeen = lastSeen, isOwnNode = own,
+        snr = 7.5f, hopsAway = 1, lastSeen = lastSeen, fixTime = fixTime, isOwnNode = own,
     )
 
     @Test
@@ -44,7 +45,7 @@ class OsmAndMapperTest {
         assertEquals(44.8271, spec.longitude, 0.0)
         assertEquals(NodeColors.colorForId(0x12345678L), spec.color)
         assertEquals(
-            listOf("Altitude: 850 m", "Battery: 78%", "SNR: 7.5 dB", "Hops: 1", "Last seen: 11:59:00"),
+            listOf("Altitude: 850 m MSL", "Battery: 78%", "SNR: 7.5 dB", "Hops: 1", "Position from: 11:59:00", "Last seen: 11:59:00"),
             spec.details,
         )
         assertFalse(spec.stale)
@@ -67,8 +68,14 @@ class OsmAndMapperTest {
     @Test
     fun `stale after threshold or when never heard`() {
         val old = now.minus(OsmAndMapper.STALE_AFTER).minus(Duration.ofSeconds(1))
-        assertTrue(OsmAndMapper.toSpec(node(lastSeen = old), now, utc)!!.stale)
-        assertTrue(OsmAndMapper.toSpec(node(lastSeen = null), now, utc)!!.stale)
+        assertTrue(OsmAndMapper.toSpec(node(lastSeen = old, fixTime = old), now, utc)!!.stale)
+        assertTrue(OsmAndMapper.toSpec(node(lastSeen = null, fixTime = null), now, utc)!!.stale)
+        // Non-own node with fresh telemetry but stale GPS fix (121s) is stale on map!
+        assertTrue(OsmAndMapper.toSpec(node(lastSeen = now, fixTime = now.minusSeconds(121)), now, utc)!!.stale)
+        assertFalse(OsmAndMapper.toSpec(node(lastSeen = now, fixTime = now.minusSeconds(120)), now, utc)!!.stale)
+        // Own node uses lastSeen threshold
+        assertFalse(OsmAndMapper.toSpec(node(lastSeen = now.minus(OsmAndMapper.STALE_AFTER), fixTime = null, own = true), now, utc)!!.stale)
+        assertTrue(OsmAndMapper.toSpec(node(lastSeen = old, fixTime = null, own = true), now, utc)!!.stale)
         assertFalse(OsmAndMapper.isStale(now.minus(OsmAndMapper.STALE_AFTER), now))
     }
 
@@ -97,13 +104,17 @@ class OsmAndMapperTest {
     }
 
     @Test
-    fun `isFreshTag checks 2m30s window and excludes own node`() {
-        assertTrue(OsmAndMapper.isFreshTag(node(lastSeen = now.minusSeconds(150)), now))
-        assertFalse(OsmAndMapper.isFreshTag(node(lastSeen = now.minusSeconds(151)), now))
-        assertFalse(OsmAndMapper.isFreshTag(node(lastSeen = now, own = true), now))
-        assertTrue(
+    fun `isFreshTag requires valid coords and plausible fixTime within 120s`() {
+        val fresh = node(lastSeen = now.minusSeconds(30)).copy(fixTime = now.minusSeconds(120))
+        assertTrue(OsmAndMapper.isFreshTag(fresh, now))
+        assertFalse(OsmAndMapper.isFreshTag(fresh.copy(fixTime = now.minusSeconds(121)), now))
+        assertFalse(OsmAndMapper.isFreshTag(fresh.copy(fixTime = null), now))
+        assertFalse(OsmAndMapper.isFreshTag(fresh.copy(latitude = null), now))
+        assertFalse(OsmAndMapper.isFreshTag(fresh.copy(isOwnNode = true), now))
+        // Telemetry-only lastSeen must NOT refresh GPS age!
+        assertFalse(
             OsmAndMapper.isFreshTag(
-                node(lastSeen = now.minusSeconds(300)).copy(positionReportedAt = now.minusSeconds(120)),
+                node(lastSeen = now.minusSeconds(5)).copy(fixTime = now.minusSeconds(180)),
                 now,
             ),
         )
@@ -112,19 +123,33 @@ class OsmAndMapperTest {
     @Test
     fun `teamWidgetSpec and chUtilWidgetSpec format live counts and utilization`() {
         val emptySpec = OsmAndMapper.teamWidgetSpec(emptyList(), null, now)
-        assertEquals("0", emptySpec.text)
-        assertEquals("live", emptySpec.description)
+        assertEquals("UNARMED", emptySpec.text)
+        assertEquals("0 seen", emptySpec.description)
 
         val nodes = listOf(
-            node(lastSeen = now.minusSeconds(30)).copy(id = 1L),
-            node(lastSeen = now.minusSeconds(145)).copy(id = 2L),
-            node(lastSeen = now.minusSeconds(200)).copy(id = 3L),
-            node(lastSeen = now, own = true).copy(id = 4L),
+            node(lastSeen = now.minusSeconds(30)).copy(id = 1L, fixTime = now.minusSeconds(30)),
+            node(lastSeen = now.minusSeconds(100)).copy(id = 2L, fixTime = now.minusSeconds(110)),
+            node(lastSeen = now.minusSeconds(125)).copy(id = 3L, fixTime = now.minusSeconds(125)),
+            node(lastSeen = now, own = true).copy(id = 4L, fixTime = now),
+            // Active relay with no position must NOT be counted!
+            node(lat = null, lon = null, lastSeen = now.minusSeconds(5)).copy(id = 5L),
         )
         val radioInfo = RadioInfo(channelUtilization = 17.6f, airUtilTx = 2.8f)
-        val teamSpec = OsmAndMapper.teamWidgetSpec(nodes, radioInfo, now)
-        assertEquals("2/3", teamSpec.text)
-        assertEquals("Ch 18%", teamSpec.description)
+        val unarmedSpec = OsmAndMapper.teamWidgetSpec(nodes, radioInfo, now)
+        assertEquals("UNARMED", unarmedSpec.text)
+        assertEquals("2 seen · Ch 18%", unarmedSpec.description)
+
+        val roster = com.meshand.app.domain.geofence.FleetRoster(
+            listOf(
+                com.meshand.app.domain.geofence.RosterEntry("AF1", 1L),
+                com.meshand.app.domain.geofence.RosterEntry("AF2", 2L),
+                com.meshand.app.domain.geofence.RosterEntry("AF3", 3L),
+            ),
+            "W3",
+        )
+        val armedSpec = OsmAndMapper.teamWidgetSpec(nodes, radioInfo, now, roster)
+        assertEquals("2/3", armedSpec.text)
+        assertEquals("Ch 18%", armedSpec.description)
 
         val chSpec = OsmAndMapper.chUtilWidgetSpec(radioInfo)
         assertEquals("18%", chSpec.text)

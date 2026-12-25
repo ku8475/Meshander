@@ -61,7 +61,8 @@ class GeofenceManagerTest {
 
         val r1 = manager.onFix(PositionFix(nodeId, out1.latitude, out1.longitude, null, t0, t0))!!
         assertNull(r1.breachEvent)
-        assertEquals(GeofenceZoneState.INSIDE, r1.state.zoneState)
+        assertNotNull(r1.pendingOutsideEvent)
+        assertEquals(GeofenceZoneState.PENDING_OUTSIDE, r1.state.zoneState)
         assertEquals(1, r1.state.outsideFixes.size)
 
         val r2 = manager.onFix(PositionFix(nodeId, out2.latitude, out2.longitude, null, t0.plusSeconds(10), t0.plusSeconds(10)))!!
@@ -121,7 +122,7 @@ class GeofenceManagerTest {
         manager.onFix(PositionFix(nodeId, out1.latitude, out1.longitude, null, t0, t0))
         val dup = manager.onFix(PositionFix(nodeId, out1.latitude, out1.longitude, null, t0, t0.plusSeconds(30)))!!
         assertNull(dup.breachEvent)
-        assertEquals(GeofenceZoneState.INSIDE, dup.state.zoneState)
+        assertEquals(GeofenceZoneState.PENDING_OUTSIDE, dup.state.zoneState)
         assertEquals(1, dup.state.consecutiveOutsideCount)
     }
 

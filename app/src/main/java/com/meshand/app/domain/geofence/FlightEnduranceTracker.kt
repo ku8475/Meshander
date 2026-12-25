@@ -5,11 +5,19 @@ import java.time.Duration
 import java.time.Instant
 import kotlin.math.max
 
+/** Persisted snapshot of a single tag's active flight launch clock. */
+data class SavedLaunchTimer(
+    val nodeId: Long,
+    val launchTime: Instant,
+    val autoTriggered: Boolean,
+    val totalSeconds: Long? = null,
+)
+
 /**
  * Tracks per-tag flight endurance budgets and launch timestamps.
  *
- * Auto-launches when ground speed derived strictly from GPS [PositionFix.fixTime] exceeds
- * [takeoffSpeedThresholdMps]. Supports manual launch and reset per tag.
+ * Auto-launches when ground speed (in m/s, already converted from firmware km/h) meets
+ * [takeoffSpeedThresholdMps]. Supports manual launch, reset, and restart persistence.
  */
 class FlightEnduranceTracker(
     var defaultEnduranceSeconds: Long = DEFAULT_ENDURANCE_SECONDS,
@@ -42,30 +50,31 @@ class FlightEnduranceTracker(
      *  - speed derived strictly from GPS [PositionFix.fixTime] meets [takeoffSpeedThresholdMps].
      * Never derives speed from [PositionFix.receivedAt].
      */
-    fun onFix(fix: PositionFix) {
+    fun onFix(fix: PositionFix): Boolean {
         val current = timers[fix.nodeId] ?: TagTimer()
-        var launchTime = current.launchTime
-        var autoTriggered = current.autoTriggered
+        val prev = current.lastTimedFix
+        val fixTime = fix.fixTime
 
-        if (launchTime == null && fix.groundSpeedMps != null && fix.groundSpeedMps >= takeoffSpeedThresholdMps) {
-            launchTime = fix.fixTime ?: fix.receivedAt
-            autoTriggered = true
+        // Reject out-of-order / duplicate GPS fixes BEFORE evaluating auto-launch speed!
+        if (fixTime != null && prev?.fixTime != null && !fixTime.isAfter(prev.fixTime)) {
+            return false
         }
 
-        val fixTime = fix.fixTime
+        var launchTime = current.launchTime
+        var autoTriggered = current.autoTriggered
+        var launchedNow = false
+
+        if (launchTime == null && fix.groundSpeedMps != null && fix.groundSpeedMps >= takeoffSpeedThresholdMps) {
+            launchTime = fixTime ?: fix.receivedAt
+            autoTriggered = true
+            launchedNow = true
+        }
+
         if (fixTime == null) {
             if (launchTime != current.launchTime) {
                 timers[fix.nodeId] = current.copy(launchTime = launchTime, autoTriggered = autoTriggered)
             }
-            return
-        }
-
-        val prev = current.lastTimedFix
-        if (prev != null && prev.fixTime != null && !fixTime.isAfter(prev.fixTime)) {
-            if (launchTime != current.launchTime) {
-                timers[fix.nodeId] = current.copy(launchTime = launchTime, autoTriggered = autoTriggered)
-            }
-            return
+            return launchedNow
         }
 
         if (launchTime == null && prev?.fixTime != null) {
@@ -76,6 +85,7 @@ class FlightEnduranceTracker(
                 if (speedMps >= takeoffSpeedThresholdMps) {
                     launchTime = fixTime
                     autoTriggered = true
+                    launchedNow = true
                 }
             }
         }
@@ -84,6 +94,7 @@ class FlightEnduranceTracker(
             launchTime = launchTime,
             autoTriggered = autoTriggered,
         )
+        return launchedNow
     }
 
     fun manualLaunch(nodeId: Long, now: Instant) {
@@ -94,6 +105,32 @@ class FlightEnduranceTracker(
     fun resetTimer(nodeId: Long) {
         val current = timers[nodeId] ?: return
         timers[nodeId] = current.copy(launchTime = null, autoTriggered = false)
+    }
+
+    /** Export active launch timestamps so they survive app/tablet restarts. */
+    fun exportLaunchTimers(): List<SavedLaunchTimer> = timers.mapNotNull { (nodeId, timer) ->
+        timer.launchTime?.let {
+            SavedLaunchTimer(
+                nodeId = nodeId,
+                launchTime = it,
+                autoTriggered = timer.autoTriggered,
+                totalSeconds = perTagEnduranceSeconds[nodeId],
+            )
+        }
+    }.sortedBy { it.nodeId }
+
+    /** Restore persisted launch timestamps on startup (preserves remaining endurance accurately!). */
+    fun restoreLaunchTimers(saved: List<SavedLaunchTimer>) {
+        for (item in saved) {
+            val current = timers[item.nodeId] ?: TagTimer()
+            if (current.launchTime == null || item.launchTime.isBefore(current.launchTime)) {
+                timers[item.nodeId] = current.copy(
+                    launchTime = item.launchTime,
+                    autoTriggered = item.autoTriggered,
+                )
+            }
+            item.totalSeconds?.let { perTagEnduranceSeconds[item.nodeId] = it }
+        }
     }
 
     /** Remaining endurance in seconds at [at]: `max(0, T_total - (at - t_launch))`. */
@@ -122,7 +159,7 @@ class FlightEnduranceTracker(
     fun trackedNodeIds(): Set<Long> = HashSet(timers.keys)
 
     companion object {
-        const val DEFAULT_ENDURANCE_SECONDS = 600L
+        const val DEFAULT_ENDURANCE_SECONDS = 1800L // 30 min default matching RC flight profile
         const val DEFAULT_TAKEOFF_SPEED_MPS = 12.0
     }
 }

@@ -17,16 +17,15 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.meshander.app"
+        applicationId = "com.bloodhound.app"
         // Android 7.0. The Meshtastic SDK AARs declare minSdk 26, but their bytecode only uses
         // APIs available on 24 (BLE goes through Kable, minSdk 21); see the manifest override.
         minSdk = 24
         targetSdk = 36
         // versionName is what people see (first public release: 0.1.0). versionCode is an internal
-        // counter that must go up with every APK handed out; it stays at 4 because 0.4.0 test builds
-        // with code 4 are already installed, and Android refuses to install a lower code over them.
-        versionCode = 10
-        versionName = "0.4.3"
+        // counter that must go up with every APK handed out.
+        versionCode = 13
+        versionName = "0.5.2"
     }
 
     signingConfigs {
@@ -41,6 +40,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".bh04c"
+            versionNameSuffix = "-bench"
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             // Kept off for now: the Meshtastic SDK, Kable and Wire would need R8 keep rules.
             isMinifyEnabled = false

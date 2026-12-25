@@ -16,6 +16,8 @@ import com.meshand.app.domain.Geo
 import com.meshand.app.domain.NodeColors
 import com.meshand.app.domain.geofence.BreachEvent
 import com.meshand.app.domain.geofence.FanConfig
+import com.meshand.app.domain.geofence.FleetExporter
+import com.meshand.app.domain.geofence.FleetRoster
 import com.meshand.app.domain.geofence.FlightEnduranceState
 import com.meshand.app.domain.geofence.FlightEnduranceTracker
 import com.meshand.app.domain.geofence.GeofenceBoundary
@@ -53,6 +55,7 @@ class GeofenceMonitor(
     private val repository: NodeRepository,
     private val store: LocalStore,
     private val scope: CoroutineScope,
+    private val isFlightWaveActive: () -> Boolean = { false },
 ) {
     private val appContext = context.applicationContext
     private val manager = GeofenceManager()
@@ -62,6 +65,9 @@ class GeofenceMonitor(
 
     private val _boundary = MutableStateFlow<GeofenceBoundary?>(null)
     val boundary: StateFlow<GeofenceBoundary?> = _boundary.asStateFlow()
+
+    private val _roster = MutableStateFlow<FleetRoster?>(null)
+    val roster: StateFlow<FleetRoster?> = _roster.asStateFlow()
 
     private val _nodeStates = MutableStateFlow<Map<Long, NodeGeofenceState>>(emptyMap())
     val nodeStates: StateFlow<Map<Long, NodeGeofenceState>> = _nodeStates.asStateFlow()
@@ -110,7 +116,7 @@ class GeofenceMonitor(
             }
         }
 
-        // Restore persisted boundary.
+        // Restore persisted boundary, roster, and active launch timers!
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
                 store.read(LocalStore.GEOFENCE_FILE)?.let(StoreCodec::decodeGeofence)
@@ -118,17 +124,46 @@ class GeofenceMonitor(
             if (saved != null && _boundary.value == null) {
                 applyBoundary(saved, persist = false)
             }
+            val savedRoster = withContext(Dispatchers.IO) {
+                store.read(LocalStore.ROSTER_FILE)?.let { FleetRoster.parseCsv(it).getOrNull() }
+            }
+            if (savedRoster != null && _roster.value == null) {
+                _roster.value = savedRoster
+                Log.i(TAG, "Restored fleet roster rev=${savedRoster.rosterRev} (${savedRoster.entries.size} entries)")
+            }
+            val savedTimers = withContext(Dispatchers.IO) {
+                store.read(LocalStore.LAUNCH_TIMERS_FILE)?.let(StoreCodec::decodeLaunchTimers).orEmpty()
+            }
+            if (savedTimers.isNotEmpty()) {
+                endurance.restoreLaunchTimers(savedTimers)
+                Log.i(TAG, "Restored ${savedTimers.size} active flight launch timer(s)")
+                refreshDerived(Instant.now())
+            }
         }
 
         // Evaluate every incoming live position fix (excluding our own base station radio).
         scope.launch {
             repository.positionFixes.collect { fix ->
                 if (fix.nodeId == repository.ownNodeId.value) return@collect
-                endurance.onFix(fix)
+                val activeRoster = _roster.value
+                if (activeRoster != null) {
+                    val rxEntry = activeRoster.activeAssignmentForNode(fix.nodeId, fix.receivedAt)
+                    val fixOk = fix.fixTime == null || rxEntry?.isActiveAt(fix.fixTime) == true
+                    if (rxEntry == null || !fixOk) {
+                        // Ignore unissued/superseded/pre-assignment fixes for geofence/timer state (already journaled in NodeRepository).
+                        return@collect
+                    }
+                }
+                if (endurance.onFix(fix)) {
+                    persistLaunchTimers()
+                }
                 val result = manager.onFix(fix)
                 if (result != null) {
-                    if (result.breachEvent != null && settings.geofenceAlertsEnabled.value) {
-                        notifyBreach(result.breachEvent)
+                    val suppressLegacy = isFlightWaveActive()
+                    if (!suppressLegacy && result.breachEvent != null && settings.geofenceAlertsEnabled.value) {
+                        notifyBreach(result.breachEvent, pending = false)
+                    } else if (!suppressLegacy && result.pendingOutsideEvent != null && settings.geofenceAlertsEnabled.value) {
+                        notifyBreach(result.pendingOutsideEvent, pending = true)
                     }
                     if (result.returnedInside) {
                         Log.i(TAG, "Tag !%08x returned inside geofence".format(fix.nodeId))
@@ -166,14 +201,53 @@ class GeofenceMonitor(
         applyBoundary(null, persist = true)
     }
 
+    fun loadRosterFromCsv(csvText: String): Result<FleetRoster> =
+        FleetRoster.parseCsv(csvText).onSuccess { parsed ->
+            _roster.value = parsed
+            scope.launch(Dispatchers.IO) {
+                store.write(LocalStore.ROSTER_FILE, csvText)
+            }
+            Log.i(TAG, "Fleet roster loaded: rev=${parsed.rosterRev} (${parsed.entries.size} entries)")
+        }
+
+    fun lockActiveFleet(now: Instant = Instant.now()): Result<FleetRoster> =
+        FleetRoster.fromLiveTags(repository.nodes.value, now).onSuccess { locked ->
+            _roster.value = locked
+            val csvText = locked.toCsv()
+            scope.launch(Dispatchers.IO) {
+                store.write(LocalStore.ROSTER_FILE, csvText)
+            }
+            Log.i(TAG, "Fleet locked from live tags: rev=${locked.rosterRev} (${locked.entries.size} tags)")
+        }
+
+    fun clearRoster() {
+        _roster.value = null
+        scope.launch(Dispatchers.IO) { store.delete(LocalStore.ROSTER_FILE) }
+    }
+
+    fun exportMeasuredCsv(now: Instant = Instant.now()): String =
+        FleetExporter.buildMeasuredCsv(repository.nodes.value, _roster.value, now)
+
+    fun exportMeasuredGpx(now: Instant = Instant.now()): String =
+        FleetExporter.buildMeasuredGpx(repository.nodes.value, _roster.value, now)
+
     fun launchTag(nodeId: Long) {
         endurance.manualLaunch(nodeId, Instant.now())
+        persistLaunchTimers()
         refreshDerived(Instant.now())
     }
 
     fun resetTagTimer(nodeId: Long) {
         endurance.resetTimer(nodeId)
+        persistLaunchTimers()
         refreshDerived(Instant.now())
+    }
+
+    private fun persistLaunchTimers() {
+        val snapshot = endurance.exportLaunchTimers()
+        scope.launch(Dispatchers.IO) {
+            store.write(LocalStore.LAUNCH_TIMERS_FILE, StoreCodec.encodeLaunchTimers(snapshot))
+        }
     }
 
     private fun applyBoundary(newBoundary: GeofenceBoundary?, persist: Boolean) {
@@ -215,7 +289,7 @@ class GeofenceMonitor(
         _activeFans.value = fans
     }
 
-    private fun notifyBreach(event: BreachEvent) {
+    private fun notifyBreach(event: BreachEvent, pending: Boolean) {
         val managerCompat = NotificationManagerCompat.from(appContext)
         if (!managerCompat.areNotificationsEnabled()) {
             Log.w(TAG, "Notifications disabled; cannot post geofence breach for !%08x".format(event.nodeId))
@@ -226,7 +300,7 @@ class GeofenceMonitor(
         val color = node?.let(NodeColors::colorFor) ?: NodeColors.colorForId(event.nodeId)
         val eventTime = (event.fix.fixTime ?: event.fix.receivedAt).atZone(ZoneId.systemDefault()).format(timeFormat)
         val detail = buildString {
-            append("Exited at ").append(eventTime)
+            append(if (pending) "1st outside fix (pending confirm) at " else "Exited at ").append(eventTime)
             append(" · ").append(Geo.formatDistance(event.distanceOutsideMeters)).append(" outside")
             if (event.bearingDegrees != null) {
                 append(" · ").append(Geo.formatBearing(event.bearingDegrees))
@@ -235,10 +309,11 @@ class GeofenceMonitor(
                 append(String.format(Locale.US, " @ %.1f m/s", event.speedMps))
             }
         }
+        val title = if (pending) "Pending outside: $callsign" else "Geofence breach: $callsign"
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_mesh)
             .setColor(color)
-            .setContentTitle("Geofence breach: $callsign")
+            .setContentTitle(title)
             .setContentText(detail)
             .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
             .setPriority(NotificationCompat.PRIORITY_HIGH)

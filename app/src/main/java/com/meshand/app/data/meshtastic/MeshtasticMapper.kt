@@ -1,5 +1,7 @@
 package com.meshand.app.data.meshtastic
 
+import com.meshand.app.domain.PositionAge
+import com.meshand.app.domain.model.AltitudeDatum
 import com.meshand.app.domain.model.MeshNode
 import org.meshtastic.proto.MeshPacket
 import org.meshtastic.proto.NodeInfo
@@ -21,6 +23,7 @@ data class LiveUpdate(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val altitude: Int? = null,
+    val altitudeDatum: AltitudeDatum = if (altitude != null) AltitudeDatum.MSL else AltitudeDatum.UNKNOWN,
     val shortName: String? = null,
     val longName: String? = null,
     /** GPS fix time (`Position.timestamp`), only sent with the radio's "Timestamp" flag. */
@@ -28,8 +31,10 @@ data class LiveUpdate(
     /** Radio clock time when the packet was built (`Position.time`). */
     val positionTime: Instant? = null,
     val satellites: Int? = null,
-    /** Ground speed in m/s from GPS telemetry (`Position.ground_speed`). */
+    /** Ground speed in m/s (converted once from firmware `Position.ground_speed` km/h!). */
     val groundSpeedMps: Double? = null,
+    /** Unconverted firmware ground speed in km/h. */
+    val rawGroundSpeedKmh: Double? = null,
     /** Heading over ground in degrees `[0, 360)` (`Position.ground_track * 1e-5`). */
     val groundTrackDeg: Double? = null,
     /** When the latest position packet arrived. */
@@ -43,32 +48,44 @@ data class LiveUpdate(
 ) {
     val hasPosition: Boolean get() = latitude != null && longitude != null
 
-    /** Newer packet data wins; fields absent from [newer] keep their previous value. */
+    /**
+     * Newer packet data wins, EXCEPT an older or untimed position NEVER overwrites a newer valid
+     * GPS fixTime. Identical coordinates with a strictly newer valid fixTime are accepted.
+     */
     fun mergedWith(newer: LiveUpdate): LiveUpdate {
-        val moved = newer.hasPosition && hasPosition && (newer.latitude != latitude || newer.longitude != longitude)
+        val acceptPos = when {
+            !newer.hasPosition -> false
+            !hasPosition -> true
+            fixTime != null && newer.fixTime == null -> false
+            fixTime != null && newer.fixTime != null && newer.fixTime.isBefore(fixTime) -> false
+            else -> true
+        }
+        val moved = acceptPos && hasPosition && (newer.latitude != latitude || newer.longitude != longitude)
         return LiveUpdate(
             nodeId = nodeId,
             heardAt = maxOf(heardAt, newer.heardAt),
             snr = newer.snr ?: snr,
             hopsAway = newer.hopsAway ?: hopsAway,
-            latitude = if (newer.hasPosition) newer.latitude else latitude,
-            longitude = if (newer.hasPosition) newer.longitude else longitude,
-            altitude = if (newer.hasPosition) newer.altitude else altitude,
+            latitude = if (acceptPos) newer.latitude else latitude,
+            longitude = if (acceptPos) newer.longitude else longitude,
+            altitude = if (acceptPos) newer.altitude else altitude,
+            altitudeDatum = if (acceptPos) newer.altitudeDatum else altitudeDatum,
             shortName = newer.shortName ?: shortName,
             longName = newer.longName ?: longName,
-            fixTime = if (newer.hasPosition) newer.fixTime else fixTime,
-            positionTime = if (newer.hasPosition) newer.positionTime else positionTime,
-            satellites = if (newer.hasPosition) newer.satellites else satellites,
-            groundSpeedMps = if (newer.hasPosition) newer.groundSpeedMps else groundSpeedMps,
-            groundTrackDeg = if (newer.hasPosition) newer.groundTrackDeg else groundTrackDeg,
-            positionHeardAt = if (newer.hasPosition) newer.positionHeardAt else positionHeardAt,
+            fixTime = if (acceptPos) newer.fixTime else fixTime,
+            positionTime = if (acceptPos) newer.positionTime else positionTime,
+            satellites = if (acceptPos) newer.satellites else satellites,
+            groundSpeedMps = if (acceptPos) newer.groundSpeedMps else groundSpeedMps,
+            rawGroundSpeedKmh = if (acceptPos) newer.rawGroundSpeedKmh else rawGroundSpeedKmh,
+            groundTrackDeg = if (acceptPos) newer.groundTrackDeg else groundTrackDeg,
+            positionHeardAt = if (acceptPos) newer.positionHeardAt else positionHeardAt,
             positionChangedAt = when {
-                !newer.hasPosition -> positionChangedAt
+                !acceptPos -> positionChangedAt
                 !hasPosition || moved -> newer.positionChangedAt
                 else -> positionChangedAt
             },
             positionChangeSeen = positionChangeSeen || moved,
-            precisePosition = if (newer.hasPosition) newer.precisePosition else precisePosition,
+            precisePosition = if (acceptPos) newer.precisePosition else precisePosition,
         )
     }
 }
@@ -80,6 +97,7 @@ data class LiveUpdate(
 object MeshtasticMapper {
 
     private const val COORD_SCALE = 1e-7
+    const val KMH_TO_MPS = 1.0 / 3.6
 
     /** Node numbers are uint32 on the wire but surface as a signed Kotlin Int. */
     fun nodeNumToLong(num: Int): Long = num.toLong() and 0xFFFF_FFFFL
@@ -87,26 +105,27 @@ object MeshtasticMapper {
     fun toMeshNode(info: NodeInfo, ownNodeNum: Int?): MeshNode {
         val user = info.user
         val position = info.position
+        val (alt, datum) = position?.let(::altitudeOf) ?: (null to AltitudeDatum.UNKNOWN)
+        val rawKmh = position?.let(::rawGroundSpeedKmhOf)
         return MeshNode(
             id = nodeNumToLong(info.num),
             shortName = user?.short_name?.takeIf { it.isNotBlank() },
             longName = user?.long_name?.takeIf { it.isNotBlank() },
             latitude = position?.let(::latitudeOf),
             longitude = position?.let(::longitudeOf),
-            altitude = position?.altitude,
+            altitude = alt,
+            altitudeDatum = datum,
             batteryLevel = info.device_metrics?.battery_level?.takeIf { it >= 0 }
                 ?.let { if (it > 100) MeshNode.BATTERY_POWERED else it },
-            // snr is a plain float (default 0) — 0 dB is indistinguishable from "never heard
-            // directly", so only report it once the node has been heard at all.
             snr = info.snr.takeIf { info.last_heard != 0 },
             hopsAway = info.hops_away,
             lastSeen = epochSecondsToInstant(info.last_heard),
             isOwnNode = ownNodeNum != null && info.num == ownNodeNum,
             fixTime = position?.timestamp?.let(::epochSecondsToInstant),
             positionTime = position?.time?.let(::epochSecondsToInstant),
-            // NodeDB positions carry the time the radio last stored them (its clock).
             positionReportedAt = position?.takeIf { latitudeOf(it) != null }?.time?.let(::epochSecondsToInstant),
-            groundSpeedMps = position?.let(::groundSpeedOf),
+            groundSpeedMps = rawKmh?.let { it * KMH_TO_MPS },
+            rawGroundSpeedKmh = rawKmh,
             groundTrackDeg = position?.let(::groundTrackOf),
         )
     }
@@ -118,13 +137,31 @@ object MeshtasticMapper {
      */
     fun latitudeOf(position: Position): Double? =
         position.latitude_i?.takeIf { it != 0 }?.let { it * COORD_SCALE }
+            ?.takeIf { it.isFinite() && it in -90.0..90.0 }
 
     fun longitudeOf(position: Position): Double? =
         position.longitude_i?.takeIf { it != 0 }?.let { it * COORD_SCALE }
+            ?.takeIf { it.isFinite() && it in -180.0..180.0 }
 
-    /** Firmware sends ground_speed as uint32 m/s. */
-    fun groundSpeedOf(position: Position): Double? =
+    /** Reads `altitude` (MSL) when populated, else falls back to `altitude_hae` (HAE) with explicit datum. */
+    fun altitudeOf(position: Position): Pair<Int?, AltitudeDatum> {
+        val msl = position.altitude
+        val hae = position.altitude_hae
+        return when {
+            msl != null && msl != 0 -> msl to AltitudeDatum.MSL
+            hae != null -> hae to AltitudeDatum.HAE
+            msl == 0 -> 0 to AltitudeDatum.MSL
+            else -> null to AltitudeDatum.UNKNOWN
+        }
+    }
+
+    /** Firmware sends ground_speed as uint32 km/h (NOT m/s!). */
+    fun rawGroundSpeedKmhOf(position: Position): Double? =
         position.ground_speed?.let { (it.toLong() and 0xFFFF_FFFFL).toDouble() }
+
+    /** Converts Meshtastic `Position.ground_speed` (km/h) to m/s once at input. */
+    fun groundSpeedOf(position: Position): Double? =
+        rawGroundSpeedKmhOf(position)?.let { it * KMH_TO_MPS }
 
     /** Firmware sends ground_track as uint32 degrees * 1e5. */
     fun groundTrackOf(position: Position): Double? =
@@ -135,8 +172,7 @@ object MeshtasticMapper {
         seconds.takeIf { it != 0 }?.let { Instant.ofEpochSecond(it.toLong() and 0xFFFF_FFFFL) }
 
     /**
-     * Extracts sender info from a decoded inbound packet. [receivedAt] is the phone's clock:
-     * `rx_time` comes from the radio's clock, which may be unset without a GPS fix.
+     * Extracts sender info from a decoded inbound packet. [receivedAt] is the phone's clock.
      * Returns null for packets with no usable sender.
      */
     fun toLiveUpdate(packet: MeshPacket, receivedAt: Instant): LiveUpdate? {
@@ -144,27 +180,27 @@ object MeshtasticMapper {
         val position = packet.asPosition()
         val user = packet.asNodeInfoUser()
         val hasPosition = position != null && latitudeOf(position) != null && longitudeOf(position) != null
+        val (alt, datum) = position?.let(::altitudeOf) ?: (null to AltitudeDatum.UNKNOWN)
+        val rawKmh = position?.let(::rawGroundSpeedKmhOf)
         return LiveUpdate(
             nodeId = nodeNumToLong(packet.from),
             heardAt = receivedAt,
-            // rx_snr is 0 for packets the radio generated itself / not received over LoRa.
             snr = packet.rx_snr.takeIf { it != 0f },
             hopsAway = hopsAway(packet.hop_start, packet.hop_limit),
             latitude = position?.let(::latitudeOf),
             longitude = position?.let(::longitudeOf),
-            altitude = position?.altitude,
+            altitude = alt,
+            altitudeDatum = datum,
             shortName = user?.short_name?.takeIf { it.isNotBlank() },
             longName = user?.long_name?.takeIf { it.isNotBlank() },
-            // `time` is when the packet was sent, not when the GPS got the fix; `timestamp` is
-            // the fix time (only with the radio's "Timestamp" position flag).
             fixTime = position?.timestamp?.let(::epochSecondsToInstant),
             positionTime = position?.time?.let(::epochSecondsToInstant),
             satellites = position?.sats_in_view?.takeIf { it > 0 },
-            groundSpeedMps = position?.let(::groundSpeedOf),
+            groundSpeedMps = rawKmh?.let { it * KMH_TO_MPS },
+            rawGroundSpeedKmh = rawKmh,
             groundTrackDeg = position?.let(::groundTrackOf),
             positionHeardAt = receivedAt.takeIf { hasPosition },
             positionChangedAt = receivedAt.takeIf { hasPosition },
-            // 32 bits (or 0 on old firmware) means full precision.
             precisePosition = position?.precision_bits?.let { it == 0 || it >= 32 } ?: true,
         )
     }
@@ -175,26 +211,39 @@ object MeshtasticMapper {
 
     /**
      * Combines the SDK's NodeDB view ([base]) with packets received since connecting ([live]).
-     * Live data was received after the NodeDB download, so its fields take precedence.
+     * Never pairs new coordinates with an old node's fixTime, and never lets an older valid
+     * fixTime overwrite a newer one.
      */
     fun merge(id: Long, base: MeshNode?, live: LiveUpdate?, ownNodeId: Long?): MeshNode {
         val node = base ?: MeshNode(
             id = id, shortName = null, longName = null, latitude = null, longitude = null,
             altitude = null, batteryLevel = null, snr = null, hopsAway = null, lastSeen = null,
         )
-        val merged = if (live == null) node else node.copy(
+        if (live == null) return node.copy(isOwnNode = ownNodeId != null && id == ownNodeId)
+
+        val acceptLivePos = when {
+            !live.hasPosition -> false
+            !node.hasPosition -> true
+            node.fixTime != null && live.fixTime == null -> false
+            node.fixTime != null && live.fixTime != null && live.fixTime.isBefore(node.fixTime) -> false
+            else -> true
+        }
+        val merged = node.copy(
             shortName = live.shortName ?: node.shortName,
             longName = live.longName ?: node.longName,
-            latitude = if (live.hasPosition) live.latitude else node.latitude,
-            longitude = if (live.hasPosition) live.longitude else node.longitude,
-            altitude = if (live.hasPosition) live.altitude else node.altitude,
-            fixTime = if (live.hasPosition) live.fixTime ?: node.fixTime else node.fixTime,
-            positionTime = if (live.hasPosition) live.positionTime ?: node.positionTime else node.positionTime,
-            satellites = if (live.hasPosition) live.satellites else node.satellites,
-            groundSpeedMps = if (live.hasPosition) live.groundSpeedMps ?: node.groundSpeedMps else node.groundSpeedMps,
-            groundTrackDeg = if (live.hasPosition) live.groundTrackDeg ?: node.groundTrackDeg else node.groundTrackDeg,
-            positionReportedAt = if (live.hasPosition) live.positionHeardAt else node.positionReportedAt,
-            positionChangedAt = if (live.hasPosition) positionChangedAt(node, live) else node.positionChangedAt,
+            latitude = if (acceptLivePos) live.latitude else node.latitude,
+            longitude = if (acceptLivePos) live.longitude else node.longitude,
+            altitude = if (acceptLivePos) live.altitude else node.altitude,
+            altitudeDatum = if (acceptLivePos) live.altitudeDatum else node.altitudeDatum,
+            // Never pair accepted new coordinates with the old NodeDB fixTime!
+            fixTime = if (acceptLivePos) live.fixTime else node.fixTime,
+            positionTime = if (acceptLivePos) live.positionTime else node.positionTime,
+            satellites = if (acceptLivePos) live.satellites else node.satellites,
+            groundSpeedMps = if (acceptLivePos) live.groundSpeedMps else node.groundSpeedMps,
+            rawGroundSpeedKmh = if (acceptLivePos) live.rawGroundSpeedKmh else node.rawGroundSpeedKmh,
+            groundTrackDeg = if (acceptLivePos) live.groundTrackDeg else node.groundTrackDeg,
+            positionReportedAt = if (acceptLivePos) live.positionHeardAt else node.positionReportedAt,
+            positionChangedAt = if (acceptLivePos) positionChangedAt(node, live) else node.positionChangedAt,
             snr = live.snr ?: node.snr,
             hopsAway = live.hopsAway ?: node.hopsAway,
             lastSeen = maxOfNullable(node.lastSeen, live.heardAt),
@@ -202,10 +251,10 @@ object MeshtasticMapper {
         return merged.copy(isOwnNode = ownNodeId != null && id == ownNodeId)
     }
 
-    /**
-     * Before any live change, compare the first live position with the radio's NodeDB: different
-     * coordinates are a change; the same ones were already known when the NodeDB entry was stored.
-     */
+    /** Rejects implausible past or far-future GPS solution timestamps (`> +15 s`). */
+    fun isPlausibleFixTime(time: Instant?, receivedAt: Instant): Boolean =
+        PositionAge.isPlausible(time, receivedAt)
+
     private fun positionChangedAt(base: MeshNode, live: LiveUpdate): Instant? = when {
         !live.precisePosition -> null
         live.positionChangeSeen || !base.hasPosition -> live.positionChangedAt

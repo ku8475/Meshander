@@ -8,11 +8,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.IOException
 
-private const val TAG = "MeshAnd/Store"
+private const val TAG = "Bloodhound/Store"
 
 /**
- * Trails, pins and chat messages saved as small text files in the app's private storage, so they
- * survive app restarts. Nothing here is shared with other apps. Call [read]/[write] off the main thread.
+ * Trails, pins, chat messages, geofence, roster, launch timers, and append-only packet journal
+ * saved in the app's private storage so they survive restarts. Call off the main thread.
  */
 class LocalStore(context: Context) {
     private val dir = File(context.filesDir, "store")
@@ -45,6 +45,18 @@ class LocalStore(context: Context) {
         updateSize()
     }
 
+    /** Appends a single line to an append-only durable journal (returns false on I/O error). */
+    @Synchronized
+    fun appendLine(name: String, line: String): Boolean = try {
+        dir.mkdirs()
+        File(dir, name).appendText(line + "\n")
+        updateSize()
+        true
+    } catch (e: IOException) {
+        Log.e(TAG, "Appending to $name failed", e)
+        false
+    }
+
     @Synchronized
     fun delete(name: String) {
         File(dir, name).delete()
@@ -60,5 +72,8 @@ class LocalStore(context: Context) {
         const val PINS_FILE = "pins.tsv"
         const val CHAT_FILE = "chat.tsv"
         const val GEOFENCE_FILE = "geofence.tsv"
+        const val ROSTER_FILE = "roster.csv"
+        const val LAUNCH_TIMERS_FILE = "launch_timers.tsv"
+        const val PACKETS_JOURNAL_FILE = "packets_journal.csv"
     }
 }

@@ -85,8 +85,8 @@ class AppSettings(context: Context) {
         _trailMinutes.value = minutes
     }
 
-    /** Automatically draw breadcrumb trails in OsmAnd for every tag with 2+ positions. */
-    private val _autoShowTrails = MutableStateFlow(prefs.getBoolean(KEY_AUTO_SHOW_TRAILS, true))
+    /** Automatically draw breadcrumb trails in OsmAnd (off by default to keep 90-tag map clean). */
+    private val _autoShowTrails = MutableStateFlow(prefs.getBoolean(KEY_AUTO_SHOW_TRAILS, false))
     val autoShowTrails: StateFlow<Boolean> = _autoShowTrails.asStateFlow()
 
     fun setAutoShowTrails(enabled: Boolean) {
@@ -205,10 +205,10 @@ class AppSettings(context: Context) {
 
         const val DEFAULT_GEOFENCE_BUFFER_M = 20
         val GEOFENCE_BUFFER_OPTIONS = listOf(0, 15, 20, 30, 50)
-        const val DEFAULT_ENDURANCE_MINUTES = 10
-        val ENDURANCE_MINUTE_OPTIONS = listOf(5, 10, 15, 20, 30)
-        const val DEFAULT_GLIDE_BUFFER_M = 250
-        val GLIDE_BUFFER_OPTIONS = listOf(100, 250, 500, 1000)
+        const val DEFAULT_ENDURANCE_MINUTES = 30
+        val ENDURANCE_MINUTE_OPTIONS = listOf(10, 15, 20, 30, 45, 60)
+        const val DEFAULT_GLIDE_BUFFER_M = 1500
+        val GLIDE_BUFFER_OPTIONS = listOf(250, 500, 1000, 1500, 2000, 3000)
         const val DEFAULT_TAKEOFF_SPEED_MPS = 12
         val TAKEOFF_SPEED_OPTIONS = listOf(5, 10, 12, 15, 20)
 

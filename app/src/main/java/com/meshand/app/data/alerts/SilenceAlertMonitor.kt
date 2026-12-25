@@ -36,6 +36,7 @@ class SilenceAlertMonitor(
     private val settings: AppSettings,
     private val nodes: StateFlow<List<MeshNode>>,
     private val status: StateFlow<ConnectionStatus>,
+    private val excludedActiveWaveNodes: () -> Set<String> = { emptySet() },
 ) {
     private val appContext = context.applicationContext
     private var alerted: Set<Long> = emptySet()
@@ -59,9 +60,17 @@ class SilenceAlertMonitor(
     private fun check() {
         val minutes = settings.silenceAlertMinutes.value
         if (minutes <= 0 || status.value !is ConnectionStatus.Connected) return
+        val activeWaveIds = excludedActiveWaveNodes()
+        val eligibleWatched = if (activeWaveIds.isEmpty()) {
+            settings.watchedNodeIds.value
+        } else {
+            settings.watchedNodeIds.value.filterNotTo(mutableSetOf()) { id ->
+                "!%08x".format(id) in activeWaveIds
+            }
+        }
         val decisions = SilenceAlertLogic.evaluate(
             nodes = nodes.value,
-            watched = settings.watchedNodeIds.value,
+            watched = eligibleWatched,
             threshold = Duration.ofMinutes(minutes.toLong()),
             now = Instant.now(),
             alreadyAlerted = alerted,

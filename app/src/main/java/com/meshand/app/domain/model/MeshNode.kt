@@ -2,6 +2,9 @@ package com.meshand.app.domain.model
 
 import java.time.Instant
 
+/** Vertical reference datum for an altitude value. Never interpret either as height AGL. */
+enum class AltitudeDatum { MSL, HAE, UNKNOWN }
+
 /**
  * App-owned view of a Meshtastic node. Deliberately free of SDK/protobuf types so the UI
  * (and later the OsmAnd bridge) never depends on the Meshtastic wire format.
@@ -15,7 +18,7 @@ data class MeshNode(
     val longName: String?,
     val latitude: Double?,
     val longitude: Double?,
-    /** Metres above mean sea level. */
+    /** Altitude in metres (see [altitudeDatum] for MSL vs HAE). */
     val altitude: Int?,
     /** 0–100 %, or [BATTERY_POWERED] when the node reports external power. */
     val batteryLevel: Int?,
@@ -34,22 +37,31 @@ data class MeshNode(
     /** When the node last reported its position (phone clock for live packets). */
     val positionReportedAt: Instant? = null,
     /**
-     * When MeshAnd saw the coordinates change, or the best known upper bound. A GPS with a fix
+     * When Bloodhound saw the coordinates change, or the best known upper bound. A GPS with a fix
      * jitters by a few metres, so repeated identical coordinates mean the radio is re-sending an
      * old position. Null when unknown or when the channel sends imprecise positions.
      */
     val positionChangedAt: Instant? = null,
     /** Satellites in view for the last position, if the radio reports it. */
     val satellites: Int? = null,
-    /** Ground speed in m/s from GPS telemetry (`Position.ground_speed`), if reported. */
+    /** Ground speed in m/s (converted once from Meshtastic `Position.ground_speed` km/h!). */
     val groundSpeedMps: Double? = null,
     /** Heading/course over ground in degrees `[0, 360)` (`Position.ground_track * 1e-5`), if reported. */
     val groundTrackDeg: Double? = null,
+    /** Vertical reference datum for [altitude]. */
+    val altitudeDatum: AltitudeDatum = if (altitude != null) AltitudeDatum.MSL else AltitudeDatum.UNKNOWN,
+    /** Unconverted raw ground speed in km/h from firmware (`Position.ground_speed`). */
+    val rawGroundSpeedKmh: Double? = null,
 ) {
     /** Canonical Meshtastic user id, e.g. `!a1b2c3d4`. */
     val nodeIdHex: String get() = "!%08x".format(id)
 
-    val hasPosition: Boolean get() = latitude != null && longitude != null
+    val hasPosition: Boolean
+        get() {
+            val lat = latitude ?: return false
+            val lon = longitude ?: return false
+            return lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0
+        }
 
     companion object {
         /** Firmware reports battery_level 101 when running from external power. */

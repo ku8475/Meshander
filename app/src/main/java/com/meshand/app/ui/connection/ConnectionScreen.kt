@@ -24,11 +24,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.meshand.app.UiState
+import com.meshand.app.data.flight.FlightControllerState
 import com.meshand.app.domain.model.ConnectionStatus
 import com.meshand.app.domain.model.DiscoveredRadio
 import com.meshand.app.ui.common.HintText
 import com.meshand.app.ui.common.SectionCard
 import com.meshand.app.ui.common.StatusDot
+import com.meshand.app.ui.nodes.FlightsEntryCard
 import com.meshand.app.ui.theme.good
 import com.meshand.app.ui.theme.warning
 
@@ -44,6 +46,8 @@ fun ConnectionScreen(
     onCancel: () -> Unit,
     skipNodeDb: Boolean = false,
     onSkipNodeDbChange: (Boolean) -> Unit = {},
+    flightState: FlightControllerState = FlightControllerState(),
+    onOpenFlights: () -> Unit = {},
 ) {
     val env = state.environment
     val status = state.status
@@ -57,6 +61,9 @@ fun ConnectionScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Only what's missing; nothing to read when everything is fine.
+        item {
+            FlightsEntryCard(flightState, onOpenFlights)
+        }
         if (!ready || env.optionalPermissions.values.any { !it }) {
             item {
                 SectionCard(title = if (ready) "Optional" else "Before you connect") {

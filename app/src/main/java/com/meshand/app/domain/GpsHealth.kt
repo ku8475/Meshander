@@ -9,8 +9,15 @@ object PositionAge {
     /** Reports keep arriving but the position is older than this: the GPS has probably lost its fix. */
     val STUCK_AFTER: Duration = Duration.ofMinutes(15)
 
+    /** Tight clock-skew tolerance so poisoned future timestamps cannot suppress real exits. */
+    const val MAX_FUTURE_SKEW_SECONDS: Long = 15L
+
     /** Radio clocks without GPS time can report nonsense; ignore times before this. */
-    private val PLAUSIBLE_AFTER: Instant = Instant.parse("2020-01-01T00:00:00Z")
+    val PLAUSIBLE_AFTER: Instant = Instant.parse("2020-01-01T00:00:00Z")
+
+    /** True if [time] is plausible (after 2020 and no more than [MAX_FUTURE_SKEW_SECONDS] in the future). */
+    fun isPlausible(time: Instant?, now: Instant): Boolean =
+        time != null && time.isAfter(PLAUSIBLE_AFTER) && !time.isAfter(now.plusSeconds(MAX_FUTURE_SKEW_SECONDS))
 
     /**
      * Best estimate of when the GPS took the current position: the fix time if the radio sends
@@ -30,13 +37,12 @@ object PositionAge {
     }
 
     private fun plausible(time: Instant?, now: Instant): Instant? =
-        time?.takeIf { it.isAfter(PLAUSIBLE_AFTER) && !it.isAfter(now.plusSeconds(300)) }
+        time?.takeIf { isPlausible(it, now) }
 }
 
 /**
- * Is our own radio's GPS producing fresh positions? MeshAnd only learns the radio's position when
- * the radio reports it (each position broadcast, roughly every 1–10 minutes with the suggested
- * settings), so "fresh" allows for that interval.
+ * Is our own radio's GPS producing fresh positions? Bloodhound only learns the radio's position when
+ * the radio reports it (each position broadcast).
  */
 object GpsHealth {
     enum class Level { GOOD, STALE, UNKNOWN, NONE }
@@ -50,7 +56,6 @@ object GpsHealth {
         val exact: Boolean = false,
     )
 
-    /** A fix older than this is "stale": the radio broadcasts at least every 10 min when set up as suggested. */
     val FRESH_FOR: Duration = Duration.ofMinutes(15)
 
     fun evaluate(ownNode: MeshNode?, now: Instant): Status {

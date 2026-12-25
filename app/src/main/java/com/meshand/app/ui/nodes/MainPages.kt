@@ -38,10 +38,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.meshand.app.R
+import com.meshand.app.data.flight.FlightControllerState
+import com.meshand.app.data.flight.WaveLifecycleState
 import com.meshand.app.data.meshtastic.RadioInfoMapper
+import com.meshand.app.data.osmand.OsmAndMapper
+import com.meshand.app.data.repository.PipelineStats
 import com.meshand.app.domain.Geo
 import com.meshand.app.domain.GpsHealth
 import com.meshand.app.domain.PositionAge
+import com.meshand.app.domain.geofence.FleetRoster
 import com.meshand.app.domain.geofence.FlightEnduranceState
 import com.meshand.app.domain.geofence.GeofenceBoundary
 import com.meshand.app.domain.geofence.GeofenceZoneState
@@ -99,13 +104,47 @@ fun StatusPage(
     onOpenPins: () -> Unit,
     geofenceBoundary: GeofenceBoundary? = null,
     breachedCount: Int = 0,
+    roster: FleetRoster? = null,
+    pipelineStats: PipelineStats = PipelineStats(),
+    onLockFleet: () -> Unit = {},
+    onClearRoster: () -> Unit = {},
+    flightState: FlightControllerState = FlightControllerState(),
+    onOpenFlights: () -> Unit = {},
 ) {
     val now = rememberNow()
+    val showLegacyFleet = flightState.lifecycle == WaveLifecycleState.INACTIVE
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (pipelineStats.dropped > 0 || pipelineStats.journalWriteFailures > 0) {
+            item {
+                SectionCard(title = "Pipeline Alarm") {
+                    Text(
+                        "Dropped fixes: ${pipelineStats.dropped} · Journal write failures: ${pipelineStats.journalWriteFailures}",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    HintText("Check tablet storage space immediately. Raw position logging is impaired.")
+                }
+            }
+        }
+        item {
+            FlightsEntryCard(flightState, onOpenFlights)
+        }
+        if (showLegacyFleet) {
+            item {
+                FleetReadinessCard(
+                    nodes = nodes,
+                    roster = roster,
+                    now = now,
+                    onLockFleet = onLockFleet,
+                    onClearRoster = onClearRoster,
+                )
+            }
+        }
         item { StatusCard(status, nodes, osmAnd, phoneGps, now, onDisconnect, onOsmAndEnabledChange, onUsePhoneGpsChange) }
         item {
             Button(onClick = onOpenTeam, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
@@ -123,18 +162,122 @@ fun StatusPage(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 OverviewRow("Pins", if (pinCount == 0) "none shared yet" else "$pinCount shared in the last 24 h", onOpenPins)
-                if (geofenceBoundary != null) {
+                if (showLegacyFleet && geofenceBoundary != null) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     val gfDetail = if (breachedCount > 0) {
                         "${geofenceBoundary.name} · $breachedCount OUTSIDE"
                     } else {
-                        "${geofenceBoundary.name} · all inside"
+                        "${geofenceBoundary.name} · no breaches reported"
                     }
                     OverviewRow("Geofence", gfDetail, onOpenNodes)
                 }
             }
         }
         if (radioInfo != null) item { RadioInfoCard(radioInfo, now) }
+    }
+}
+
+@Composable
+internal fun FlightsEntryCard(
+    flightState: FlightControllerState,
+    onOpenFlights: () -> Unit,
+) {
+    val summary = when (flightState.lifecycle) {
+        WaveLifecycleState.INACTIVE -> "No active wave · set up or open station flight log"
+        WaveLifecycleState.RESTORING -> "Recovering ${flightState.waveId.orEmpty()}…"
+        WaveLifecycleState.ACTIVE -> "Wave ${flightState.waveId.orEmpty()} · Flight status in Monitor"
+    }
+    SectionCard(title = "Flights") {
+        Text(summary, style = MaterialTheme.typography.bodyMedium)
+        if (flightState.storage.fault != null) {
+            Text(
+                "Storage fault · ${flightState.storage.fault}",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        } else if (flightState.lifecycle == WaveLifecycleState.ACTIVE && flightState.authorityUncertain) {
+            Text(
+                "Authority unconfirmed · receiving & warning",
+                color = MaterialTheme.colorScheme.warning,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Button(onClick = onOpenFlights, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            Text(
+                if (flightState.lifecycle == WaveLifecycleState.INACTIVE) "Open Flights" else "Monitor Flights",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FleetReadinessCard(
+    nodes: List<MeshNode>,
+    roster: FleetRoster?,
+    now: Instant,
+    onLockFleet: () -> Unit,
+    onClearRoster: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    if (roster != null) {
+        val snap = roster.evaluateReadiness(nodes, now)
+        val allFresh = snap.denominator > 0 && snap.freshCount == snap.denominator
+        val badgeColor = if (allFresh) colors.good else colors.warning
+        SectionCard(title = "Fleet Lock") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusDot(badgeColor)
+                Text(
+                    "ARMED: ${snap.freshCount}/${snap.denominator}",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeColor,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = onClearRoster) { Text("Unlock") }
+            }
+            HintText("Roster rev: ${roster.rosterRev} · denominator frozen at ${snap.denominator} issued airframe(s).")
+            if (snap.missingIds.isNotEmpty()) {
+                val preview = snap.missingIds.take(12).joinToString(", ")
+                val extra = if (snap.missingIds.size > 12) " +${snap.missingIds.size - 12} more" else ""
+                Text(
+                    "Missing (${snap.missingIds.size}): $preview$extra",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.error,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+    } else {
+        val matchingFreshCount = remember(nodes, now) {
+            nodes.count { node ->
+                if (node.isOwnNode || !OsmAndMapper.isFreshTag(node, now)) return@count false
+                listOfNotNull(node.shortName?.trim(), node.longName?.trim())
+                    .any { FleetRoster.DEFAULT_TAG_PATTERN.matches(it) }
+            }
+        }
+        SectionCard(title = "Fleet Lock") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusDot(colors.warning)
+                Text(
+                    "UNARMED",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.warning,
+                )
+            }
+            HintText(
+                "$matchingFreshCount fresh H-series tag(s) visible (GPS ≤ 120s). " +
+                    "Tap LOCK FLEET once your wave is powered on to freeze the denominator.",
+            )
+            Button(
+                onClick = onLockFleet,
+                enabled = matchingFreshCount > 0,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) {
+                Text("LOCK FLEET ($matchingFreshCount)", style = MaterialTheme.typography.titleMedium)
+            }
+        }
     }
 }
 

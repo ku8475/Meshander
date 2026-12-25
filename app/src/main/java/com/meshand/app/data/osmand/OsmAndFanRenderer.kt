@@ -14,8 +14,8 @@ import kotlin.math.abs
  * - predictive search fans (perimeter, concentric ToF bands, advancing NOW band + cushion, centerline `<wpt>` labels)
  */
 object OsmAndFanRenderer {
-    const val GEOFENCE_FILE_NAME = "MeshAnd geofence.gpx"
-    const val FAN_FILE_PREFIX = "MeshAnd fan - "
+    const val GEOFENCE_FILE_NAME = "Bloodhound geofence.gpx"
+    const val FAN_FILE_PREFIX = "Bloodhound fan - "
     const val DEFAULT_BOUNDARY_COLOR = 0xFFFF6D00.toInt()
     private const val DEFAULT_WIDTH = "medium"
     private const val CIRCLE_STEPS = 72
@@ -28,7 +28,7 @@ object OsmAndFanRenderer {
     fun buildBoundaryGpx(boundary: GeofenceBoundary, color: Int = DEFAULT_BOUNDARY_COLOR): String = buildString {
         val hex = TrailGpx.colorHex(color)
         val appearance = "<extensions><osmand:color>$hex</osmand:color><osmand:width>$DEFAULT_WIDTH</osmand:width></extensions>"
-        appendHeader(this, "Geofence: ${boundary.name}", "MeshAnd geofence boundary", appearance)
+        appendHeader(this, "Geofence: ${boundary.name}", "Bloodhound geofence boundary", appearance)
         val points = when (boundary) {
             is GeofenceBoundary.Polygon -> boundary.vertices + boundary.vertices.first()
             is GeofenceBoundary.Circle -> circlePoints(boundary.center, boundary.radiusMeters, CIRCLE_STEPS)
@@ -139,7 +139,7 @@ object OsmAndFanRenderer {
 
     private fun appendHeader(out: StringBuilder, name: String, desc: String, appearance: String) {
         out.append("""<?xml version="1.0" encoding="UTF-8"?>""").append('\n')
-        out.append("""<gpx version="1.1" creator="MeshAnd" xmlns="http://www.topografix.com/GPX/1/1" xmlns:osmand="https://osmand.net">""").append('\n')
+        out.append("""<gpx version="1.1" creator="Bloodhound" xmlns="http://www.topografix.com/GPX/1/1" xmlns:osmand="https://osmand.net">""").append('\n')
         out.append("  <metadata><name>").append(escape(name)).append("</name><desc>").append(escape(desc)).append("</desc></metadata>\n")
         out.append("  ").append(appearance).append('\n')
     }

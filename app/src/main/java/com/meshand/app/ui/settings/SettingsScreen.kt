@@ -29,6 +29,7 @@ import com.meshand.app.BuildConfig
 import com.meshand.app.data.settings.AppSettings
 import com.meshand.app.data.settings.ThemeMode
 import com.meshand.app.domain.Geo
+import com.meshand.app.domain.geofence.FleetRoster
 import com.meshand.app.domain.geofence.GeofenceBoundary
 import com.meshand.app.domain.model.LatLon
 import com.meshand.app.ui.common.ChoiceRow
@@ -73,6 +74,11 @@ fun SettingsScreen(
     onSetCircleGeofence: (name: String, lat: Double, lon: Double, radiusMeters: Double) -> Unit,
     onSetSquareGeofence: (name: String, lat: Double, lon: Double, halfSideMeters: Double) -> Unit,
     onClearGeofence: () -> Unit,
+    roster: FleetRoster? = null,
+    onLoadRosterCsv: () -> Unit = {},
+    onClearRoster: () -> Unit = {},
+    onExportMeasuredGpx: () -> Unit = {},
+    onExportMeasuredCsv: () -> Unit = {},
 ) {
     var confirmClear by remember { mutableStateOf(false) }
     var showBoundaryDialog by remember { mutableStateOf(false) }
@@ -114,10 +120,34 @@ fun SettingsScreen(
             }
         }
         item {
+            SectionCard(title = "Fleet roster & exports") {
+                val rosterText = if (roster != null) {
+                    "ARMED: rev ${roster.rosterRev} · ${roster.airframeIds.size} airframe(s) locked."
+                } else {
+                    "UNARMED: Tap LOCK FLEET on the Radio tab for zero-typing setup, or load a roster .csv below."
+                }
+                HintText(rosterText)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onLoadRosterCsv) { Text("Load Roster .csv") }
+                    if (roster != null) {
+                        TextButton(onClick = onClearRoster) { Text("Clear Roster") }
+                    }
+                }
+                HintText("Export last measured WGS84 fixes only (no estimated/predicted geometry):")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onExportMeasuredGpx) { Text("Export Measured GPX") }
+                    OutlinedButton(onClick = onExportMeasuredCsv) { Text("Export Measured CSV") }
+                }
+            }
+        }
+        item {
             SectionCard(title = "Geofence & flight tracking") {
                 val boundarySummary = when (geofenceBoundary) {
                     null -> "No boundary loaded. Load a .gpx polygon or define a circle to enable breach alerts and predictive ToF fans."
-                    is GeofenceBoundary.Polygon -> "Active polygon: ${geofenceBoundary.name} (${geofenceBoundary.vertices.size} vertices)"
+                    is GeofenceBoundary.Polygon -> {
+                        val sha = geofenceBoundary.sha256.take(8).ifEmpty { "n/a" }
+                        "Active polygon: ${geofenceBoundary.name} (${geofenceBoundary.vertices.size} vertices · sha:$sha)"
+                    }
                     is GeofenceBoundary.Circle -> String.format(
                         Locale.US,
                         "Active circle: %s (%.5f, %.5f · %s radius)",
@@ -128,7 +158,7 @@ fun SettingsScreen(
                     )
                 }
                 HintText(boundarySummary)
-                HintText("Tip: In OsmAnd, tap any spot (or a Plan a route track) → Share → Meshander geofence.")
+                HintText("Tip: In OsmAnd, tap any spot (or a Plan a route track) → Share → Bloodhound geofence.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { showBoundaryDialog = true }) { Text("Circle / Square") }
                     OutlinedButton(onClick = onLoadGeofenceGpx) { Text("Load .gpx") }
@@ -156,9 +186,12 @@ fun SettingsScreen(
                     ::minutesLabel,
                     onDefaultEnduranceMinutesChange,
                 )
-                HintText("Unpowered glide buffer added to MAX radius:")
+                HintText("Unpowered glide buffer added to MAX radius (current: ${metersLabel(glideBufferMeters)}):")
+                val glideOptions = remember(glideBufferMeters) {
+                    (AppSettings.GLIDE_BUFFER_OPTIONS + glideBufferMeters).distinct().sorted()
+                }
                 ChoiceRow(
-                    AppSettings.GLIDE_BUFFER_OPTIONS,
+                    glideOptions,
                     glideBufferMeters,
                     ::metersLabel,
                     onGlideBufferMetersChange,
@@ -196,7 +229,7 @@ fun SettingsScreen(
         }
         item {
             SectionCard(title = "About") {
-                HintText("MeshAnd ${BuildConfig.VERSION_NAME}")
+                HintText("Bloodhound ${BuildConfig.VERSION_NAME}")
                 SwitchRow(
                     title = "Check for updates",
                     subtitle = "Asks GitHub for a newer version when MeshAnd opens. This is MeshAnd's only internet use.",

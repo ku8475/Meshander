@@ -1,6 +1,7 @@
 package com.meshand.app.data.storage
 
 import com.meshand.app.domain.geofence.GeofenceBoundary
+import com.meshand.app.domain.geofence.SavedLaunchTimer
 import com.meshand.app.domain.model.ChatChannel
 import com.meshand.app.domain.model.ChatMessage
 import com.meshand.app.domain.model.ChatThread
@@ -17,7 +18,8 @@ object StoreCodec {
     private const val TRAILS_HEADER = "# MeshAnd trails v1"
     private const val PINS_HEADER = "# MeshAnd pins v1"
     private const val CHAT_HEADER = "# MeshAnd chat v1"
-    private const val GEOFENCE_HEADER = "# MeshAnd geofence v1"
+    private const val GEOFENCE_HEADER = "# Bloodhound geofence v2"
+    private const val TIMERS_HEADER = "# Bloodhound launch timers v1"
 
     /** Saved chat: the messages (oldest first) and the radio's channel names. */
     data class Chat(val messages: List<ChatMessage>, val channels: List<ChatChannel>)
@@ -133,7 +135,7 @@ object StoreCodec {
                 appendLine(boundary.radiusMeters)
             }
             is GeofenceBoundary.Polygon -> {
-                append("POLYGON\t").appendLine(escape(boundary.name))
+                append("POLYGON\t").append(escape(boundary.name)).append('\t').appendLine(escape(boundary.sha256))
                 for (v in boundary.vertices) {
                     append("V\t").append(v.latitude).append('\t').appendLine(v.longitude)
                 }
@@ -143,6 +145,7 @@ object StoreCodec {
 
     fun decodeGeofence(text: String): GeofenceBoundary? {
         var name: String? = null
+        var sha256 = ""
         var isPolygon = false
         val vertices = ArrayList<LatLon>()
         for (line in text.lineSequence()) {
@@ -159,20 +162,42 @@ object StoreCodec {
                 "POLYGON" -> if (f.size >= 2) {
                     isPolygon = true
                     name = unescape(f[1]).ifEmpty { "Geofence" }
+                    sha256 = f.getOrNull(2)?.let(::unescape).orEmpty()
                 }
                 "V" -> if (f.size >= 3) {
-                    val lat = f[1].toDoubleOrNull() ?: continue
-                    val lon = f[2].toDoubleOrNull() ?: continue
+                    val lat = f[1].toDoubleOrNull() ?: return null
+                    val lon = f[2].toDoubleOrNull() ?: return null
                     vertices.add(LatLon(lat, lon))
                 }
             }
         }
         return if (isPolygon && vertices.size >= 3) {
-            GeofenceBoundary.Polygon(name ?: "Geofence", vertices)
+            GeofenceBoundary.Polygon(name ?: "Geofence", vertices, sha256)
         } else {
             null
         }
     }
+
+    fun encodeLaunchTimers(timers: List<SavedLaunchTimer>): String = buildString {
+        appendLine(TIMERS_HEADER)
+        for (t in timers) {
+            append(t.nodeId).append('\t')
+            append(t.launchTime.toEpochMilli()).append('\t')
+            append(if (t.autoTriggered) "1" else "0").append('\t')
+            appendLine(t.totalSeconds?.toString().orEmpty())
+        }
+    }
+
+    fun decodeLaunchTimers(text: String): List<SavedLaunchTimer> = text.lineSequence().mapNotNull { line ->
+        if (line.isBlank() || line.startsWith("#")) return@mapNotNull null
+        val f = line.split('\t')
+        if (f.size < 3) return@mapNotNull null
+        val nodeId = f[0].toLongOrNull() ?: return@mapNotNull null
+        val launchTime = f[1].toLongOrNull()?.let(Instant::ofEpochMilli) ?: return@mapNotNull null
+        val auto = f[2] == "1"
+        val total = f.getOrNull(3)?.toLongOrNull()
+        SavedLaunchTimer(nodeId, launchTime, auto, total)
+    }.toList()
 
     private fun escape(s: String) = s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
 

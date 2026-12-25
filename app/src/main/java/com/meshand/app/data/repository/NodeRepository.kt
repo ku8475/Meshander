@@ -4,24 +4,29 @@ import android.util.Log
 import com.meshand.app.data.meshtastic.LiveUpdate
 import com.meshand.app.data.meshtastic.MeshtasticClient
 import com.meshand.app.data.meshtastic.MeshtasticMapper
+import com.meshand.app.data.storage.LocalStore
+import com.meshand.app.domain.PositionAge
 import com.meshand.app.domain.TeamRules
 import com.meshand.app.domain.geofence.PositionFix
 import com.meshand.app.domain.model.MeshNode
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.meshtastic.proto.MeshPacket
 import org.meshtastic.proto.NodeInfo
 import org.meshtastic.proto.PortNum
 import org.meshtastic.sdk.NodeChange
@@ -29,30 +34,45 @@ import org.meshtastic.sdk.NodeField
 import org.meshtastic.sdk.RadioClient
 import java.time.Instant
 
-private const val TAG = "MeshAnd"
+private const val TAG = "Bloodhound"
+
+data class PipelineStats(
+    val received: Long = 0,
+    val accepted: Long = 0,
+    val rejected: Long = 0,
+    val dropped: Long = 0,
+    val journalWriteFailures: Long = 0,
+)
 
 /**
  * Maintains the app's live node list for the current radio session.
  *
- * Lives for the whole process. Two inputs are combined:
- *  - [RadioClient.nodes]: the SDK's NodeDB (full snapshot at handshake, then deltas for
- *    unsolicited NodeInfo frames and telemetry merges);
- *  - [RadioClient.packets]: live mesh packets, from which we take position, names,
- *    SNR, hops and last-heard (the SDK does not fold these into its NodeDB).
+ * Uses a NON-DROPPING unbounded [Channel] for validated [PositionFix] events so a temporarily
+ * stalled geofence/UI consumer can never silently drop an exit observation, and persists every
+ * raw position observation (accepted + rejected) to the durable journal before dispatch.
  */
 class NodeRepository(
     client: MeshtasticClient,
     scope: CoroutineScope,
+    private val store: LocalStore? = null,
+    useExternalIngress: Boolean = false,
 ) {
     private val baseNodes = MutableStateFlow<Map<Long, MeshNode>>(emptyMap())
     private val liveUpdates = MutableStateFlow<Map<Long, LiveUpdate>>(emptyMap())
     private val _ownNodeId = MutableStateFlow<Long?>(null)
     val ownNodeId: StateFlow<Long?> = _ownNodeId.asStateFlow()
 
-    private val _positionFixes = MutableSharedFlow<PositionFix>(extraBufferCapacity = 64)
+    private val _pipelineStats = MutableStateFlow(PipelineStats())
+    val pipelineStats: StateFlow<PipelineStats> = _pipelineStats.asStateFlow()
 
-    /** Live position fixes as they arrive over the radio, preserving GPS/radio timestamps. */
-    val positionFixes: SharedFlow<PositionFix> = _positionFixes.asSharedFlow()
+    // Non-dropping queue! Replaces lossy MutableSharedFlow(extraBufferCapacity=64).tryEmit().
+    private val positionFixChannel = Channel<PositionFix>(capacity = Channel.UNLIMITED)
+
+    // Dedicated single-writer async journal queue so packet processing never blocks on disk I/O.
+    private val journalChannel = Channel<String>(capacity = Channel.UNLIMITED)
+
+    /** Validated live position fixes (guaranteed non-dropping delivery in arrival order). */
+    val positionFixes: Flow<PositionFix> = positionFixChannel.receiveAsFlow()
 
     /** All known nodes, most recently heard first. */
     val nodes: StateFlow<List<MeshNode>> =
@@ -77,8 +97,15 @@ class NodeRepository(
     }
 
     init {
-        // Nodes survive disconnects and reconnects (last-known positions stay on the map, going
-        // stale with time); they are only cleared when the user switches to a different radio.
+        if (store != null) {
+            scope.launch(Dispatchers.IO) {
+                for (line in journalChannel) {
+                    if (!store.appendLine(LocalStore.PACKETS_JOURNAL_FILE, line)) {
+                        _pipelineStats.update { it.copy(journalWriteFailures = it.journalWriteFailures + 1) }
+                    }
+                }
+            }
+        }
         scope.launch {
             var lastRadioAddress: String? = null
             client.activeRadio.collect { radio ->
@@ -93,68 +120,133 @@ class NodeRepository(
         }
         scope.launch {
             client.session.collectLatest { session ->
-                if (session != null) observe(session)
+                if (session != null) observe(session, observePacketsAndNodes = !useExternalIngress)
             }
         }
     }
 
-    /** Suspends for the life of [session]; cancelled by collectLatest when the session changes. */
-    private suspend fun observe(session: RadioClient) = kotlinx.coroutines.coroutineScope {
+    private suspend fun observe(session: RadioClient, observePacketsAndNodes: Boolean) = coroutineScope {
         launch {
             session.ownNode.collect { info ->
                 if (info != null) _ownNodeId.value = MeshtasticMapper.nodeNumToLong(info.num)
             }
         }
-        launch {
-            session.nodes.collect(::onNodeChange)
-        }
-        launch {
-            session.packets.collect { packet ->
-                val update = try {
-                    MeshtasticMapper.toLiveUpdate(packet, Instant.now())
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to parse packet from 0x${packet.from.toUInt().toString(16)}", e)
-                    null
-                } ?: return@collect
-                if (update.hasPosition) {
-                    Log.i(
-                        TAG,
-                        "Position update received: !%08x lat=%.5f lon=%.5f alt=%s snr=%s hops=%s".format(
-                            update.nodeId, update.latitude, update.longitude,
-                            update.altitude, update.snr, update.hopsAway,
-                        ),
-                    )
-                    val fixTime = plausibleFixTime(update.fixTime, update.heardAt)
-                        ?: plausibleFixTime(update.positionTime, update.heardAt)
-                    _positionFixes.tryEmit(
-                        PositionFix(
-                            nodeId = update.nodeId,
-                            latitude = update.latitude!!,
-                            longitude = update.longitude!!,
-                            altitude = update.altitude,
-                            fixTime = fixTime,
-                            receivedAt = update.heardAt,
-                            groundSpeedMps = update.groundSpeedMps,
-                            groundTrackDeg = update.groundTrackDeg,
-                        ),
-                    )
-                } else if (packet.decoded?.portnum == PortNum.POSITION_APP) {
-                    Log.i(TAG, "Position packet without coordinates from !%08x".format(update.nodeId))
-                } else {
-                    Log.d(TAG, "Packet ${packet.decoded?.portnum} from !%08x".format(update.nodeId))
-                }
-                liveUpdates.update { current ->
-                    current + (update.nodeId to (current[update.nodeId]?.mergedWith(update) ?: update))
+        if (observePacketsAndNodes) {
+            launch {
+                session.nodes.collect(::ingestNodeChange)
+            }
+            launch {
+                session.packets.collect { packet ->
+                    ingestLivePacket(packet, Instant.now())
                 }
             }
+        }
+    }
+
+    /** Single-ingress entry point for live mesh packets from [MeshtasticClient]. */
+    fun ingestLivePacket(packet: MeshPacket, rxNow: Instant = Instant.now()) {
+        val update = try {
+            MeshtasticMapper.toLiveUpdate(packet, rxNow)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to parse packet from 0x${packet.from.toUInt().toString(16)}", e)
+            null
+        } ?: return
+
+        if (update.hasPosition) {
+            val rejectReason = validatePositionTimestamp(update.fixTime, rxNow)
+            // Enqueue for durable async IO persistence so evidence survives restarts without blocking!
+            enqueueJournalLine(update, rejectReason)
+
+            if (rejectReason.isNotEmpty()) {
+                Log.w(
+                    TAG,
+                    "Rejected position !%08x reason=%s fixTime=%s rx=%s".format(
+                        update.nodeId, rejectReason, update.fixTime, update.heardAt,
+                    ),
+                )
+                _pipelineStats.update { it.copy(received = it.received + 1, rejected = it.rejected + 1) }
+                // Still merge non-position fields (lastSeen/snr/hops) WITHOUT updating coordinates!
+                val nonPos = update.copy(
+                    latitude = null,
+                    longitude = null,
+                    altitude = null,
+                    fixTime = null,
+                    positionTime = null,
+                    positionHeardAt = null,
+                    positionChangedAt = null,
+                )
+                liveUpdates.update { cur ->
+                    cur + (nonPos.nodeId to (cur[nonPos.nodeId]?.mergedWith(nonPos) ?: nonPos))
+                }
+                return
+            }
+
+            val fix = PositionFix(
+                nodeId = update.nodeId,
+                latitude = update.latitude!!,
+                longitude = update.longitude!!,
+                altitude = update.altitude,
+                fixTime = update.fixTime,
+                receivedAt = update.heardAt,
+                groundSpeedMps = update.groundSpeedMps,
+                groundTrackDeg = update.groundTrackDeg,
+                altitudeDatum = update.altitudeDatum,
+                rawGroundSpeedKmh = update.rawGroundSpeedKmh,
+            )
+            // Merge FIRST with unified fixTime guard, then emit on non-dropping channel.
+            liveUpdates.update { cur ->
+                cur + (update.nodeId to (cur[update.nodeId]?.mergedWith(update) ?: update))
+            }
+            val sendRes = positionFixChannel.trySend(fix)
+            if (sendRes.isSuccess) {
+                _pipelineStats.update { it.copy(received = it.received + 1, accepted = it.accepted + 1) }
+            } else {
+                Log.e(TAG, "CRITICAL: positionFixChannel rejected fix for !%08x".format(update.nodeId))
+                _pipelineStats.update {
+                    it.copy(received = it.received + 1, dropped = it.dropped + 1)
+                }
+            }
+        } else if (packet.decoded?.portnum == PortNum.POSITION_APP) {
+            Log.i(TAG, "Position packet without coordinates from !%08x".format(update.nodeId))
+            liveUpdates.update { cur ->
+                cur + (update.nodeId to (cur[update.nodeId]?.mergedWith(update) ?: update))
+            }
+        } else {
+            Log.d(TAG, "Packet ${packet.decoded?.portnum} from !%08x".format(update.nodeId))
+            liveUpdates.update { cur ->
+                cur + (update.nodeId to (cur[update.nodeId]?.mergedWith(update) ?: update))
+            }
+        }
+    }
+
+    /** Single-ingress entry point for NodeDB updates from [MeshtasticClient]. */
+    fun ingestNodeChange(change: NodeChange) = onNodeChange(change)
+
+    private fun enqueueJournalLine(update: LiveUpdate, rejectReason: String) {
+        if (store == null) return
+        val line = listOf(
+            update.heardAt.toString(),
+            "!%08x".format(update.nodeId),
+            update.fixTime?.toString().orEmpty(),
+            update.latitude?.toString().orEmpty(),
+            update.longitude?.toString().orEmpty(),
+            update.altitude?.toString().orEmpty(),
+            update.altitudeDatum.name,
+            update.rawGroundSpeedKmh?.toString().orEmpty(),
+            update.groundSpeedMps?.toString().orEmpty(),
+            update.groundTrackDeg?.toString().orEmpty(),
+            update.snr?.toString().orEmpty(),
+            update.hopsAway?.toString().orEmpty(),
+            rejectReason,
+        ).joinToString(",")
+        if (!journalChannel.trySend(line).isSuccess) {
+            _pipelineStats.update { it.copy(journalWriteFailures = it.journalWriteFailures + 1) }
         }
     }
 
     private fun onNodeChange(change: NodeChange) {
         when (change) {
             is NodeChange.Snapshot -> {
-                // A new session first emits the SDK's (still empty) map before the handshake;
-                // keep the last-known nodes until the radio sends its real NodeDB.
                 if (change.nodes.isEmpty()) {
                     Log.d(TAG, "Empty NodeDB snapshot ignored (session starting)")
                     return
@@ -190,9 +282,6 @@ class NodeRepository(
         }
     }
 
-    private fun plausibleFixTime(time: Instant?, receivedAt: Instant): Instant? =
-        time?.takeIf { it.isAfter(PLAUSIBLE_AFTER) && !it.isAfter(receivedAt.plusSeconds(300)) }
-
     private fun mapSafely(info: NodeInfo): MeshNode? = try {
         MeshtasticMapper.toMeshNode(info, ownNodeNum = null)
     } catch (e: Exception) {
@@ -200,7 +289,13 @@ class NodeRepository(
         null
     }
 
-    private companion object {
-        val PLAUSIBLE_AFTER: Instant = Instant.parse("2020-01-01T00:00:00Z")
+    companion object {
+        /** Returns empty string if plausible, else explicit reject reason. */
+        fun validatePositionTimestamp(fixTime: Instant?, receivedAt: Instant): String = when {
+            fixTime == null -> "MISSING_GPS_TIME"
+            !fixTime.isAfter(PositionAge.PLAUSIBLE_AFTER) -> "IMPLAUSIBLE_PAST_GPS_TIME"
+            fixTime.isAfter(receivedAt.plusSeconds(PositionAge.MAX_FUTURE_SKEW_SECONDS)) -> "FUTURE_GPS_TIME"
+            else -> ""
+        }
     }
 }

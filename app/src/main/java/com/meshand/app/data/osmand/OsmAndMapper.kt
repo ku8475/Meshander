@@ -3,6 +3,8 @@ package com.meshand.app.data.osmand
 import com.meshand.app.domain.Geo
 import com.meshand.app.domain.NodeColors
 import com.meshand.app.domain.PositionAge
+import com.meshand.app.domain.geofence.FleetRoster
+import com.meshand.app.domain.model.AltitudeDatum
 import com.meshand.app.domain.model.MeshNode
 import com.meshand.app.domain.model.Pin
 import com.meshand.app.domain.model.RadioInfo
@@ -18,35 +20,25 @@ import kotlin.math.roundToInt
  * without the Android runtime. [OsmAndBridge] turns it into an OsmAnd `AMapPoint`.
  */
 data class MapPointSpec(
-    /** Stable per node: the Meshtastic user id, e.g. `!a1b2c3d4`. */
     val id: String,
-    /** Drawn on the map marker (OsmAnd shows only the first character on circle points). */
     val shortName: String,
-    /** First line of OsmAnd's context menu. */
     val fullName: String,
-    /** Second line of OsmAnd's context menu. */
     val typeName: String,
-    /** ARGB marker background. */
     val color: Int,
     val latitude: Double,
     val longitude: Double,
-    /** Extra lines shown in OsmAnd's context menu. */
     val details: List<String>,
-    /** OsmAnd draws stale points greyed out. */
     val stale: Boolean,
 )
 
 data class WidgetSpec(val text: String, val description: String)
 
 object OsmAndMapper {
-    /**
-     * Nodes not heard from for this long are drawn greyed out. One hour matches the firmware's
-     * minimum position interval on the default public channel, so idle teammates don't flicker.
-     */
+    /** Nodes not heard from for this long are drawn greyed out on the map layer. */
     val STALE_AFTER: Duration = Duration.ofMinutes(60)
 
-    /** 2 minutes + 30 seconds buffer for multi-hop packets to path back. */
-    val FRESH_TAG_WINDOW: Duration = Duration.ofSeconds(150)
+    /** Strict RC-test freshness gate: 120 seconds GPS solution age (NOT telemetry lastSeen!). */
+    val FRESH_TAG_WINDOW: Duration = Duration.ofSeconds(120)
 
     private val timeFormat = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
     private val dateTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
@@ -57,7 +49,10 @@ object OsmAndMapper {
         val lon = node.longitude ?: return null
         val label = node.shortName ?: node.nodeIdHex.takeLast(4)
         val details = buildList {
-            node.altitude?.let { add("Altitude: $it m") }
+            node.altitude?.let {
+                val datum = if (node.altitudeDatum != AltitudeDatum.UNKNOWN) " ${node.altitudeDatum.name}" else ""
+                add("Altitude: $it m$datum")
+            }
             val speedText = node.groundSpeedMps?.let { String.format(Locale.US, "%.1f m/s", it) }
             val trackText = node.groundTrackDeg?.let { "HDG ${Geo.formatBearing(it)}" }
             listOfNotNull(speedText, trackText).takeIf { it.isNotEmpty() }?.let {
@@ -68,7 +63,6 @@ object OsmAndMapper {
             }
             node.snr?.let { add(String.format(Locale.US, "SNR: %.1f dB", it)) }
             node.hopsAway?.let { add("Hops: $it") }
-            // Absolute times: OsmAnd's menu isn't refreshed every second, so "N sec ago" would lie.
             val updated = PositionAge.updatedAt(node, now)
             val reported = PositionAge.reportedAt(node, now)
             when {
@@ -87,7 +81,7 @@ object OsmAndMapper {
             latitude = lat,
             longitude = lon,
             details = details,
-            stale = isStale(node.lastSeen, now),
+            stale = if (node.isOwnNode) isStale(node.lastSeen, now) else !isFreshTag(node, now),
         )
     }
 
@@ -119,20 +113,44 @@ object OsmAndMapper {
     fun isStale(lastSeen: Instant?, now: Instant): Boolean =
         lastSeen == null || Duration.between(lastSeen, now) > STALE_AFTER
 
-    /** True if a non-own tracker tag was heard or reported a GPS position within [window]. */
+    /**
+     * Strict freshness check: requires non-own node, VALID coordinates, AND plausible GPS solution
+     * timestamp (`fixTime`) aged `0..window`. Telemetry-only `lastSeen` NEVER counts!
+     */
     fun isFreshTag(node: MeshNode, now: Instant, window: Duration = FRESH_TAG_WINDOW): Boolean {
-        if (node.isOwnNode) return false
-        val latest = listOfNotNull(node.lastSeen, node.positionReportedAt, PositionAge.updatedAt(node, now))
-            .maxOrNull() ?: return false
-        return !Duration.between(latest, now).minus(window).isPositive
+        if (node.isOwnNode || !node.hasPosition) return false
+        val fix = node.fixTime ?: return false
+        if (!PositionAge.isPlausible(fix, now)) return false
+        val age = Duration.between(fix, now)
+        return !age.isNegative && age <= window
     }
 
-    /** Main OsmAnd team widget: `"28/30"` live tags (last 2m30s) + `"Ch 18%"` channel utilization. */
-    fun teamWidgetSpec(nodes: List<MeshNode>, radioInfo: RadioInfo?, now: Instant): WidgetSpec {
-        val members = nodes.filter { !it.isOwnNode }
-        val fresh = members.count { isFreshTag(it, now) }
-        val text = if (members.isEmpty()) "0" else "$fresh/${members.size}"
-        val desc = radioInfo?.channelUtilization?.let { "Ch ${it.roundToInt()}%" } ?: "live"
+    /**
+     * Main OsmAnd team widget:
+     * - When [roster] is provided, locks denominator to exact active issued wave count and excludes
+     *   relays, unassigned spares, superseded tags, and untimed/coordinate-less nodes!
+     * - Otherwise counts fresh valid-GPS non-own nodes.
+     */
+    fun teamWidgetSpec(
+        nodes: List<MeshNode>,
+        radioInfo: RadioInfo?,
+        now: Instant,
+        roster: FleetRoster? = null,
+        window: Duration = FRESH_TAG_WINDOW,
+    ): WidgetSpec {
+        val text = if (roster != null) {
+            val snap = roster.evaluateReadiness(nodes, now, window)
+            if (snap.denominator == 0) "0" else "${snap.freshCount}/${snap.denominator}"
+        } else {
+            "UNARMED"
+        }
+        val chDesc = radioInfo?.channelUtilization?.let { "Ch ${it.roundToInt()}%" } ?: "live"
+        val desc = if (roster == null) {
+            val seen = nodes.count { !it.isOwnNode && isFreshTag(it, now, window) }
+            if (radioInfo?.channelUtilization != null) "$seen seen · $chDesc" else "$seen seen"
+        } else {
+            chDesc
+        }
         return WidgetSpec(text, desc)
     }
 

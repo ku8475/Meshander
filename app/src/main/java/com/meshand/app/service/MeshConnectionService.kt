@@ -16,6 +16,8 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.meshand.app.MainActivity
 import com.meshand.app.R
+import com.meshand.app.data.flight.FlightControllerState
+import com.meshand.app.data.flight.WaveLifecycleState
 import com.meshand.app.domain.model.ConnectionStatus
 import com.meshand.app.domain.model.MeshNode
 import com.meshand.app.domain.model.OsmAndStatus
@@ -69,22 +71,30 @@ class MeshConnectionService : Service() {
         }
 
         val graph = applicationContext.graph
+        // Notify the flight controller immediately so startup recovery timing starts from service resume.
+        graph.flightController.onServiceResumed()
         // After the system restarted us (process was killed), reconnect if the user wanted it;
         // otherwise nothing is wanted and the collector below stops the service.
         graph.client.connectSavedIfWanted()
         // Run as a location service too while the phone feeds its GPS to the radio.
         scope.launch { graph.phoneGps.wantsLocation.collect(::applyForegroundType) }
         scope.launch {
-            combine(graph.client.activeRadio, graph.client.status, graph.repository.activeNodes, graph.osmAnd.status, graph.phoneGps.status) { radio, status, nodes, osmAnd, phoneGps ->
-                if (radio == null) null else NotificationState(status, nodes, osmAnd, phoneGps)
+            combine(
+                combine(graph.client.activeRadio, graph.client.status, graph.repository.activeNodes, ::Triple),
+                graph.osmAnd.status,
+                graph.phoneGps.status,
+                graph.flightController.state,
+            ) { (radio, status, nodes), osmAnd, phoneGps, flight ->
+                if (radio == null && flight.lifecycle == WaveLifecycleState.INACTIVE) null
+                else NotificationState(status, nodes, osmAnd, phoneGps, flight)
             }.conflate().collect { state ->
                 if (state == null) {
-                    Log.i(TAG, "No radio wanted any more; stopping foreground service")
+                    Log.i(TAG, "No radio or active flight wave; stopping foreground service")
                     stopSelf()
                     return@collect
                 }
-                val (status, nodes, osmAnd, phoneGps) = state
-                val text = statusText(status, nodes) + phoneGpsText(phoneGps).orEmpty()
+                val (status, nodes, osmAnd, phoneGps, flight) = state
+                val text = statusText(status, nodes) + phoneGpsText(phoneGps).orEmpty() + flightWaveText(flight).orEmpty()
                 val built = buildNotification(text, osmAndText(osmAnd)).also { notification = it }
                 NotificationManagerCompat.from(this@MeshConnectionService).let { manager ->
                     if (manager.areNotificationsEnabled()) {
@@ -194,11 +204,29 @@ class MeshConnectionService : Service() {
         PhoneGpsStatus.NoPermission -> " · phone GPS: permission needed"
     }
 
+    private fun flightWaveText(flight: FlightControllerState): String? = when (flight.lifecycle) {
+        WaveLifecycleState.INACTIVE -> null
+        WaveLifecycleState.RESTORING -> " · Recovering ${flight.waveId ?: "wave"}…"
+        WaveLifecycleState.ACTIVE -> {
+            val snap = flight.snapshot
+            val alerts = flight.activeAlerts.size
+            val fault = if (flight.storage.fault != null) " · STORAGE FAULT" else ""
+            val base = if (snap != null) {
+                " · ${flight.waveId}: ${snap.open.size} open, ${snap.fresh.size} fresh"
+            } else {
+                " · ${flight.waveId}"
+            }
+            val alertText = if (alerts > 0) " · $alerts alert(s)" else ""
+            base + alertText + fault
+        }
+    }
+
     private data class NotificationState(
         val status: ConnectionStatus,
         val nodes: List<MeshNode>,
         val osmAnd: OsmAndStatus,
         val phoneGps: PhoneGpsStatus,
+        val flight: FlightControllerState,
     )
 
     private fun osmAndText(status: OsmAndStatus): String? = when (status) {

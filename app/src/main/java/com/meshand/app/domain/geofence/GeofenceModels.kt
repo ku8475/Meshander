@@ -1,5 +1,6 @@
 package com.meshand.app.domain.geofence
 
+import com.meshand.app.domain.model.AltitudeDatum
 import com.meshand.app.domain.model.LatLon
 import java.time.Instant
 
@@ -10,6 +11,7 @@ sealed interface GeofenceBoundary {
     data class Polygon(
         override val name: String,
         val vertices: List<LatLon>,
+        val sha256: String = "",
     ) : GeofenceBoundary {
         init {
             require(vertices.size >= 3) { "Polygon geofence requires at least 3 vertices" }
@@ -27,12 +29,12 @@ sealed interface GeofenceBoundary {
     }
 }
 
-enum class GeofenceZoneState { INSIDE, OUTSIDE }
+enum class GeofenceZoneState { INSIDE, PENDING_OUTSIDE, OUTSIDE }
 
 /**
  * A single position report for geofence and dead-reckoning evaluation.
  *
- * [fixTime] is the GPS/radio timestamp from the Meshtastic packet (null when unavailable).
+ * [fixTime] is the GPS solution timestamp from the Meshtastic packet (`Position.timestamp`).
  * Speed and vector math MUST use [fixTime], never [receivedAt].
  */
 data class PositionFix(
@@ -42,10 +44,14 @@ data class PositionFix(
     val altitude: Int?,
     val fixTime: Instant?,
     val receivedAt: Instant,
-    /** Ground speed in m/s from GPS telemetry (`Position.ground_speed`), if reported. */
+    /** Ground speed in m/s (converted once from firmware km/h). */
     val groundSpeedMps: Double? = null,
-    /** Course over ground in degrees `[0, 360)` from GPS telemetry (`Position.ground_track`), if reported. */
+    /** Course over ground in degrees `[0, 360)` from GPS telemetry (`Position.ground_track`). */
     val groundTrackDeg: Double? = null,
+    /** Vertical reference datum for [altitude]. */
+    val altitudeDatum: AltitudeDatum = if (altitude != null) AltitudeDatum.MSL else AltitudeDatum.UNKNOWN,
+    /** Raw firmware ground speed in km/h (`Position.ground_speed`). */
+    val rawGroundSpeedKmh: Double? = null,
 )
 
 data class GeofenceConfig(
@@ -75,6 +81,8 @@ data class GeofenceUpdateResult(
     val state: NodeGeofenceState,
     val breachEvent: BreachEvent?,
     val returnedInside: Boolean,
+    /** Fired on the FIRST credible outside fix even while awaiting 2nd-fix confirmation. */
+    val pendingOutsideEvent: BreachEvent? = null,
 )
 
 data class FlightEnduranceState(

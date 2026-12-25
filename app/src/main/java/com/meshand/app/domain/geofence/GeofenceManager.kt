@@ -9,8 +9,11 @@ import kotlin.math.max
  * Tracks per-node geofence containment with anti-jitter hysteresis.
  *
  * Uses ray-casting for polygon boundaries and Haversine distance for circular boundaries.
- * Transitions `INSIDE -> OUTSIDE` only after [GeofenceConfig.consecutiveOutsideRequired]
- * consecutive out-of-bounds fixes OR exceeding [GeofenceConfig.bufferMarginMeters] beyond the edge.
+ * - Immediately surfaces [GeofenceUpdateResult.pendingOutsideEvent] and transitions to
+ *   [GeofenceZoneState.PENDING_OUTSIDE] on the FIRST credible outside fix (even inside the margin).
+ * - Transitions to [GeofenceZoneState.OUTSIDE] and fires [GeofenceUpdateResult.breachEvent]
+ *   after [GeofenceConfig.consecutiveOutsideRequired] consecutive outside fixes OR exceeding
+ *   [GeofenceConfig.bufferMarginMeters] beyond the edge.
  */
 class GeofenceManager(
     initialBoundary: GeofenceBoundary? = null,
@@ -48,9 +51,30 @@ class GeofenceManager(
         val activeBoundary = boundary ?: return null
         val prev = states[fix.nodeId] ?: NodeGeofenceState()
 
-        // Deduplicate stale or repeated GPS timestamps so replays cannot trigger false hysteresis.
+        // Deduplicate stale or repeated GPS timestamps so replays cannot rewind live state
+        // or trigger false hysteresis — while still surfacing out-of-order outside exits for review!
         if (fix.fixTime != null && prev.lastProcessedFixTime != null && !fix.fixTime.isAfter(prev.lastProcessedFixTime)) {
-            return GeofenceUpdateResult(prev, breachEvent = null, returnedInside = false)
+            val lateOutside = if (
+                fix.fixTime != prev.lastProcessedFixTime &&
+                !contains(activeBoundary, fix.latitude, fix.longitude)
+            ) {
+                val distOut = distanceOutsideMeters(activeBoundary, fix.latitude, fix.longitude)
+                BreachEvent(
+                    nodeId = fix.nodeId,
+                    fix = fix,
+                    bearingDegrees = fix.groundTrackDeg,
+                    speedMps = fix.groundSpeedMps,
+                    distanceOutsideMeters = distOut,
+                )
+            } else {
+                null
+            }
+            return GeofenceUpdateResult(
+                prev,
+                breachEvent = null,
+                returnedInside = false,
+                pendingOutsideEvent = lateOutside,
+            )
         }
 
         val lastFixTime = fix.fixTime ?: prev.lastProcessedFixTime
@@ -74,18 +98,18 @@ class GeofenceManager(
         val newCount = prev.consecutiveOutsideCount + 1
         val newOutsideFixes = (prev.outsideFixes + fix).takeLast(MAX_OUTSIDE_FIXES)
 
-        if (prev.zoneState == GeofenceZoneState.INSIDE) {
+        if (prev.zoneState != GeofenceZoneState.OUTSIDE) {
+            val (bearing, speed) = computeVector(prev.lastFix, fix)
+            val event = BreachEvent(
+                nodeId = fix.nodeId,
+                fix = fix,
+                bearingDegrees = bearing,
+                speedMps = speed,
+                distanceOutsideMeters = distOut,
+            )
             val breached = newCount >= config.consecutiveOutsideRequired ||
                 (config.bufferMarginMeters > 0.0 && distOut >= config.bufferMarginMeters)
             if (breached) {
-                val (bearing, speed) = computeVector(prev.lastFix, fix)
-                val event = BreachEvent(
-                    nodeId = fix.nodeId,
-                    fix = fix,
-                    bearingDegrees = bearing,
-                    speedMps = speed,
-                    distanceOutsideMeters = distOut,
-                )
                 val next = NodeGeofenceState(
                     zoneState = GeofenceZoneState.OUTSIDE,
                     consecutiveOutsideCount = newCount,
@@ -97,14 +121,21 @@ class GeofenceManager(
                 states[fix.nodeId] = next
                 return GeofenceUpdateResult(next, breachEvent = event, returnedInside = false)
             }
+            val firstPending = prev.zoneState == GeofenceZoneState.INSIDE
             val next = prev.copy(
+                zoneState = GeofenceZoneState.PENDING_OUTSIDE,
                 consecutiveOutsideCount = newCount,
                 outsideFixes = newOutsideFixes,
                 lastProcessedFixTime = lastFixTime,
                 lastFix = fix,
             )
             states[fix.nodeId] = next
-            return GeofenceUpdateResult(next, breachEvent = null, returnedInside = false)
+            return GeofenceUpdateResult(
+                next,
+                breachEvent = null,
+                returnedInside = false,
+                pendingOutsideEvent = if (firstPending) event else null,
+            )
         }
 
         val next = prev.copy(

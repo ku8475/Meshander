@@ -1,8 +1,16 @@
 # Changelog
 
-What changed in each MeshAnd version. The section for a version becomes the description of its
-[GitHub Release](https://github.com/mategogiberidze/MeshAnd/releases), so write it for people
-using the app, not for developers.
+## 0.5.2-beta.1
+
+**Two-tag ground trial only.** Bloodhound 0.5.2 Beta 1 is the BH-04C Android bench build. The APK is debug-signed and uses the separate package `com.bloodhound.app.bh04c`, version `0.5.2-bench` (13).
+
+- Stage a reviewed group of tag IDs, confirm departures and track open flights on H01.
+- Use Monitor to see which tags have fresh local GPS, which went silent and which are outside the saved boundary.
+- Check H02 reception independently. H02 has no flight list transfer or recorder takeover in this build.
+
+**Before testing** read the [ground check and build instructions](https://github.com/ku8475/Meshander/blob/v0.5.2-beta.1/README.md). Keep both tags on the ground. Physical reception, warning visibility over OsmAnd, restart recovery and 90-tag operation remain unverified. Full recovery without a usable checkpoint has taken 16–20 seconds in desktop tests.
+
+Download `Bloodhound-BH04C-bench.apk`. Its SHA-256 is `f58c5fcbfcebe4dc8f2a8e4a15964a37f5ffd06f3fba7cd0d1d17170b04f5312`.
 
 ## 0.4.3
 

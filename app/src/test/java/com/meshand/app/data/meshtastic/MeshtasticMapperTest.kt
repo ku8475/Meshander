@@ -222,14 +222,15 @@ class MeshtasticMapperTest {
     }
 
     @Test
-    fun `maps ground_speed and ground_track from telemetry`() {
+    fun `maps ground_speed from kmh to mps and ground_track from telemetry`() {
         val pos = Position.build {
             latitude_i(400_000_000)
             longitude_i(-1_050_000_000)
-            ground_speed(18)
+            ground_speed(18) // 18 km/h = 5.00 m/s!
             ground_track(12_345_678) // 123.45678 deg
         }
-        assertEquals(18.0, MeshtasticMapper.groundSpeedOf(pos)!!, 1e-6)
+        assertEquals(18.0, MeshtasticMapper.rawGroundSpeedKmhOf(pos)!!, 1e-6)
+        assertEquals(5.0, MeshtasticMapper.groundSpeedOf(pos)!!, 1e-6)
         assertEquals(123.45678, MeshtasticMapper.groundTrackOf(pos)!!, 1e-4)
 
         val payload = Position.ADAPTER.encode(pos)
@@ -238,11 +239,13 @@ class MeshtasticMapperTest {
             decoded(Data.build { portnum(PortNum.POSITION_APP); payload(payload.toByteString()) })
         }
         val update = MeshtasticMapper.toLiveUpdate(packet, Instant.ofEpochSecond(1_800_000_000))!!
-        assertEquals(18.0, update.groundSpeedMps!!, 1e-6)
+        assertEquals(5.0, update.groundSpeedMps!!, 1e-6)
+        assertEquals(18.0, update.rawGroundSpeedKmh!!, 1e-6)
         assertEquals(123.45678, update.groundTrackDeg!!, 1e-4)
 
         val merged = MeshtasticMapper.merge(7, null, update, null)
-        assertEquals(18.0, merged.groundSpeedMps!!, 1e-6)
+        assertEquals(5.0, merged.groundSpeedMps!!, 1e-6)
+        assertEquals(18.0, merged.rawGroundSpeedKmh!!, 1e-6)
         assertEquals(123.45678, merged.groundTrackDeg!!, 1e-4)
 
         val empty = Position.build { latitude_i(400_000_000); longitude_i(-1_050_000_000) }

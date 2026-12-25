@@ -203,7 +203,7 @@ class TeamActivity : ComponentActivity() {
 
     companion object {
         /** Opened by OsmAnd's side-menu item (ACTION_VIEW). */
-        const val DEEP_LINK = "meshander://team"
+        const val DEEP_LINK = "bloodhound://team"
     }
 }
 
@@ -320,6 +320,7 @@ private fun MemberCard(
 ) {
     val node = member.node
     val isOutside = geofenceState?.zoneState == GeofenceZoneState.OUTSIDE
+    val isPendingOutside = geofenceState?.zoneState == GeofenceZoneState.PENDING_OUTSIDE
     val tofLabel = formatTofLabel(enduranceState, now)
     SectionCard {
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -338,6 +339,13 @@ private fun MemberCard(
                         "OUTSIDE GEOFENCE",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                } else if (isPendingOutside) {
+                    Text(
+                        "PENDING OUTSIDE (1st fix)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.warning,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }

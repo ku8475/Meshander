@@ -3,7 +3,18 @@ package com.meshand.app
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.meshand.app.data.flight.FlightControllerState
+import com.meshand.app.data.flight.FlightsAdapterState
+import com.meshand.app.data.flight.ReceiverBinding
+import com.meshand.app.data.flight.StationRole
+import com.meshand.app.data.flight.WaveActivationConfig
+import com.meshand.app.data.repository.PipelineStats
 import com.meshand.app.data.settings.ThemeMode
+import com.meshand.app.domain.flightlog.ActionResult
+import com.meshand.app.domain.geofence.FleetRoster
+import com.meshand.app.ui.flights.FlightIntent
+import com.meshand.app.ui.flights.FlightNotificationTarget
+import java.util.concurrent.CompletableFuture
 import com.meshand.app.domain.geofence.FlightEnduranceState
 import com.meshand.app.domain.geofence.GeofenceBoundary
 import com.meshand.app.domain.geofence.NodeGeofenceState
@@ -98,8 +109,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val chatChannels: StateFlow<List<ChatChannel>> = graph.chat.channels
     val chatUnread: StateFlow<Int> = graph.chat.unreadCount
 
+    /** BH-04 flight log integration state for the live Flights screen. */
+    val flightState: StateFlow<FlightControllerState> = graph.flightController.state
+    val flightsAdapterState: StateFlow<FlightsAdapterState> = graph.flightsAdapter.state
+
+    private val _pendingFlightDeepLink = MutableStateFlow<FlightNotificationTarget?>(null)
+    val pendingFlightDeepLink: StateFlow<FlightNotificationTarget?> = _pendingFlightDeepLink
+
     /** Geofence & ToF state, read straight from [graph.geofence]. */
     val geofenceBoundary: StateFlow<GeofenceBoundary?> = graph.geofence.boundary
+    val roster: StateFlow<FleetRoster?> = graph.geofence.roster
+    val pipelineStats: StateFlow<PipelineStats> = repository.pipelineStats
     val geofenceStates: StateFlow<Map<Long, NodeGeofenceState>> = graph.geofence.nodeStates
     val enduranceStates: StateFlow<Map<Long, FlightEnduranceState>> = graph.geofence.enduranceStates
     val activeFans: StateFlow<Map<Long, PredictiveFan>> = graph.geofence.activeFans
@@ -245,6 +265,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearGeofence() = graph.geofence.clearBoundary()
 
+    fun lockActiveFleet(): Result<FleetRoster> = graph.geofence.lockActiveFleet()
+
+    fun loadRosterCsv(csvText: String): Result<FleetRoster> = graph.geofence.loadRosterFromCsv(csvText)
+
+    fun clearRoster() = graph.geofence.clearRoster()
+
+    fun exportMeasuredCsv(): String = graph.geofence.exportMeasuredCsv()
+
+    fun exportMeasuredGpx(): String = graph.geofence.exportMeasuredGpx()
+
     fun setGeofenceAlertsEnabled(enabled: Boolean) = graph.settings.setGeofenceAlertsEnabled(enabled)
 
     fun setGeofenceBufferMeters(meters: Int) = graph.settings.setGeofenceBufferMeters(meters)
@@ -260,4 +290,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun launchTag(nodeId: Long) = graph.geofence.launchTag(nodeId)
 
     fun resetTagTimer(nodeId: Long) = graph.geofence.resetTagTimer(nodeId)
+
+    // ── BH-03 Flight log integration hooks for the future Flights screen ──
+    fun activateFlightWave(config: WaveActivationConfig, confirmAuthority: Boolean = false): CompletableFuture<FlightControllerState> =
+        graph.flightController.activateWave(config, confirmAuthority)
+
+
+    fun confirmFlightAuthority(
+        uncertain: Boolean,
+        operatorId: String? = null,
+        role: StationRole? = null,
+        term: String? = null,
+    ) = graph.flightController.confirmAuthority(uncertain, operatorId, role, term)
+
+    fun flightNowUtcMs(): Long = graph.flightController.calibratedClock.nowUtcMs()
+
+    fun existingFlightWaveKeys(): Set<String> = graph.flightWaveRegistry.listExistingWaveKeys()
+
+    fun dispatchFlightIntent(intent: FlightIntent): CompletableFuture<ActionResult?> =
+        graph.flightsAdapter.dispatch(intent)
+
+    fun setFlightNotificationsEnabled(enabled: Boolean) =
+        graph.flightController.updateNotificationsEnabled(enabled)
+
+    fun queueFlightDeepLink(target: FlightNotificationTarget) {
+        _pendingFlightDeepLink.value = target
+    }
+
+    fun consumeFlightDeepLink() {
+        _pendingFlightDeepLink.value = null
+    }
+
+    fun replaceFlightReceiver(binding: ReceiverBinding, operatorId: String, reason: String): CompletableFuture<Boolean> =
+        graph.flightController.replaceExpectedReceiver(binding, operatorId, reason)
+
+    fun updateFlightBoundary(boundary: GeofenceBoundary?, boundaryId: String? = boundary?.name, boundaryDigest: String? = null) =
+        graph.flightController.updateBoundary(boundary, boundaryId, boundaryDigest)
+
+    fun updateFlightAgreement(lastVerifiedRevision: String?, lastVerifiedAtUtc: Long?, currentAgreementKnown: Boolean, mismatchDetail: String? = null) =
+        graph.flightController.updateAgreement(lastVerifiedRevision, lastVerifiedAtUtc, currentAgreementKnown, mismatchDetail)
+
+    fun recordFlightAlertVisible(incidentKey: String, visibleAtUtc: Long, source: String) =
+        graph.flightController.recordAlertVisible(incidentKey, visibleAtUtc, source)
+
+    fun calibrateFlightClock(referenceUtcMs: Long, uncertaintyMs: Long = 0L) =
+        graph.flightController.calibrateClock(referenceUtcMs, uncertaintyMs)
+
+    fun flushFlightJournal(): CompletableFuture<Boolean> = graph.flightController.flushNow()
+
+    fun deactivateFlightWave() = graph.flightController.deactivateWave()
 }

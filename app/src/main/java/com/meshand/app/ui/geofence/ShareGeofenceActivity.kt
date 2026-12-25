@@ -167,8 +167,8 @@ class ShareGeofenceActivity : ComponentActivity() {
                                 Text("No GPX polygon or map coordinates found in what was shared.", color = MaterialTheme.colorScheme.error)
                                 HintText(
                                     "In OsmAnd:\n" +
-                                        "• Tap any spot on the map → Share → Meshander geofence (creates a Circle or Square).\n" +
-                                        "• Or draw a polygon in Plan a route, save it, and Share the .gpx → Meshander geofence.",
+                                        "• Tap any spot on the map → Share → Bloodhound geofence (creates a Circle or Square).\n" +
+                                        "• Or draw a polygon in Plan a route, save it, and Share the .gpx → Bloodhound geofence.",
                                 )
                                 OutlinedButton(onClick = { finish() }) { Text("Close") }
                             }

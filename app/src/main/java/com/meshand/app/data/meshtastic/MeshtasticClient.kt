@@ -8,14 +8,25 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.juul.kable.Peripheral
 import com.juul.kable.PlatformAdvertisement
 import com.juul.kable.Scanner
+import com.meshand.app.data.flight.MeshtasticFlightMapper
+import com.meshand.app.data.flight.RadioIngressTracker
+import com.meshand.app.data.flight.RadioSessionSource
+import com.meshand.app.data.flight.RadioTransportEvent
 import com.meshand.app.data.settings.AppSettings
 import com.meshand.app.domain.model.ConnectionStatus
 import com.meshand.app.domain.model.DiscoveredRadio
+import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
+import org.meshtastic.proto.MeshPacket
+import org.meshtastic.sdk.NodeChange
+import org.meshtastic.sdk.asPosition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,12 +66,36 @@ private const val SDK_TAG = "MeshAnd/SDK"
  * gates both on [com.meshand.app.MainActivity]'s permission check.
  */
 @SuppressLint("MissingPermission")
-class MeshtasticClient(context: Context, private val settings: AppSettings) {
+class MeshtasticClient(context: Context, private val settings: AppSettings) : RadioSessionSource {
     /** All state mutations happen on the main thread; SDK/BLE work runs on their own dispatchers. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val appContext = context.applicationContext
     private val adapter: BluetoothAdapter? =
         appContext.getSystemService(BluetoothManager::class.java)?.adapter
+
+    private val radioListeners = CopyOnWriteArrayList<(RadioTransportEvent) -> Unit>()
+    private val clientSeq = AtomicLong(0L)
+
+    /** Single-ingress hooks used by [com.meshand.app.data.repository.NodeRepository] to avoid duplicate collectors. */
+    @Volatile
+    var rawPacketListener: ((MeshPacket, Instant) -> Unit)? = null
+
+    @Volatile
+    var nodeChangeListener: ((NodeChange) -> Unit)? = null
+
+    override fun addListener(listener: (RadioTransportEvent) -> Unit) {
+        radioListeners.addIfAbsent(listener)
+    }
+
+    override fun removeListener(listener: (RadioTransportEvent) -> Unit) {
+        radioListeners.remove(listener)
+    }
+
+    private fun emitRadioEvent(event: RadioTransportEvent) {
+        for (listener in radioListeners) {
+            listener(event)
+        }
+    }
 
     private val _status = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Disconnected)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
@@ -243,9 +278,136 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) {
             // Short link drops (walked out of range, radio rebooted) are retried by the SDK.
             .autoReconnect(enabled = true, initialBackoff = 2.seconds, maxBackoff = 30.seconds)
             .build()
-        Log.i(TAG, "Meshtastic SDK RadioClient initialized for ${radio.address}")
+        val clientInstanceId = "client-${clientSeq.incrementAndGet()}"
+        val ingressTracker = RadioIngressTracker(clientInstanceId = clientInstanceId, transportAddress = radio.address)
+        var ownNodeJob: Job? = null
+
+        fun emitCacheNode(info: org.meshtastic.proto.NodeInfo) {
+            val pos = info.position
+            emitRadioEvent(
+                RadioTransportEvent.CacheNodeObserved(
+                    clientInstanceId = clientInstanceId,
+                    nodeId = MeshtasticFlightMapper.canonicalNodeId(info.num),
+                    shortName = info.user?.short_name?.takeIf { it.isNotBlank() },
+                    longName = info.user?.long_name?.takeIf { it.isNotBlank() },
+                    latitude = pos?.let(MeshtasticMapper::latitudeOf),
+                    longitude = pos?.let(MeshtasticMapper::longitudeOf),
+                    gpsFixTimeSec = pos?.timestamp?.takeIf { it != 0 }?.let { it.toLong() and 0xFFFF_FFFFL },
+                    receivedAtUtc = System.currentTimeMillis(),
+                ),
+            )
+        }
+
+        fun retireActiveToken(reason: String) {
+            val retiring = ingressTracker.retireActive() ?: return
+            ownNodeJob?.cancel()
+            ownNodeJob = null
+            emitRadioEvent(
+                RadioTransportEvent.Disconnected(
+                    connectionToken = retiring.token,
+                    clientInstanceId = clientInstanceId,
+                    transportAddress = radio.address,
+                    reason = reason,
+                    receivedAtUtc = System.currentTimeMillis(),
+                    elapsedMs = SystemClock.elapsedRealtime(),
+                ),
+            )
+        }
+
+        Log.i(TAG, "Meshtastic SDK RadioClient initialized ($clientInstanceId) for ${radio.address}")
         _session.value = client
-        val stateJob = scope.launch { trackConnectionState(client, radio, reconnecting) }
+
+        // Single ingress for NodeDB updates (forwarded to NodeRepository + flight cache discovery).
+        val nodesJob = scope.launch {
+            client.nodes.collect { change ->
+                nodeChangeListener?.invoke(change)
+                when (change) {
+                    is NodeChange.Snapshot -> change.nodes.values.forEach(::emitCacheNode)
+                    is NodeChange.Added -> emitCacheNode(change.node)
+                    is NodeChange.Updated -> emitCacheNode(change.node)
+                    else -> Unit
+                }
+            }
+        }
+
+        // Single ingress for live/buffered packets; captures the immutable ConnectionHandle AND
+        // classifies buffered pre-connect / ambiguous packets AT CALLBACK SOURCE.
+        val packetsJob = scope.launch {
+            client.packets.collect { packet ->
+                val rxUtc = System.currentTimeMillis()
+                val rxElapsed = SystemClock.elapsedRealtime()
+                val pos = if (packet.decoded?.portnum == org.meshtastic.proto.PortNum.POSITION_APP) {
+                    packet.asPosition()
+                } else null
+                val rxTimeSec = packet.rx_time?.takeIf { it != 0 }?.let { it.toLong() and 0xFFFF_FFFFL }
+                val gpsFixTimeSec = pos?.timestamp?.takeIf { it != 0 }?.let { it.toLong() and 0xFFFF_FFFFL }
+                val captured = ingressTracker.capturePacket(rxTimeSec, gpsFixTimeSec, rxElapsed)
+                rawPacketListener?.invoke(packet, Instant.ofEpochMilli(rxUtc))
+                val event = try {
+                    MeshtasticFlightMapper.toPacketReceived(
+                        packet = packet,
+                        connectionToken = captured.handle?.token,
+                        clientInstanceId = clientInstanceId,
+                        transportAddress = radio.address,
+                        receivedAtUtc = rxUtc,
+                        elapsedMs = rxElapsed,
+                        isLiveSessionCallback = captured.isLiveSessionCallback,
+                        bufferedUncertain = captured.bufferedUncertain,
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to map packet for flight ingress", e)
+                    null
+                }
+                if (event != null) emitRadioEvent(event)
+            }
+        }
+
+        val stateJob = scope.launch {
+            trackConnectionState(
+                client = client,
+                radio = radio,
+                device = device,
+                clientInstanceId = clientInstanceId,
+                reconnecting = reconnecting,
+                onConnectedTransition = {
+                    retireActiveToken("Superseded by new connection")
+                    val nowUtc = System.currentTimeMillis()
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val boundHandle = ingressTracker.onConnected(nowUtc, nowElapsed)
+                    val bondedNow = device.bondState == BluetoothDevice.BOND_BONDED
+                    val ownHex = client.ownNode.value?.num?.let(MeshtasticFlightMapper::canonicalNodeId)
+                    emitRadioEvent(
+                        RadioTransportEvent.Connected(
+                            connectionToken = boundHandle.token,
+                            clientInstanceId = clientInstanceId,
+                            transportAddress = radio.address,
+                            bonded = bondedNow,
+                            reportedOwnNodeId = ownHex,
+                            receivedAtUtc = nowUtc,
+                            elapsedMs = nowElapsed,
+                        ),
+                    )
+                    ownNodeJob = scope.launch {
+                        client.ownNode.collect { info ->
+                            if (info != null && !boundHandle.retired) {
+                                emitRadioEvent(
+                                    RadioTransportEvent.OwnNodeObserved(
+                                        connectionToken = boundHandle.token,
+                                        clientInstanceId = clientInstanceId,
+                                        transportAddress = radio.address,
+                                        bonded = device.bondState == BluetoothDevice.BOND_BONDED,
+                                        reportedOwnNodeId = MeshtasticFlightMapper.canonicalNodeId(info.num),
+                                        receivedAtUtc = System.currentTimeMillis(),
+                                        elapsedMs = SystemClock.elapsedRealtime(),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                },
+                onLinkLost = { reason -> retireActiveToken(reason) },
+            )
+        }
         try {
             client.connect() // suspends until the NodeDB handshake (stage 2) completes
             Log.i(TAG, "Connection success: ${radio.address}, own node=${client.ownNode.value?.num?.let { "!%08x".format(MeshtasticMapper.nodeNumToLong(it)) }}")
@@ -258,19 +420,30 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) {
             return SessionOutcome(connected = false, reason = "Connection failed: ${e.message ?: e::class.simpleName}")
         } finally {
             stateJob.cancel()
+            packetsJob.cancel()
+            nodesJob.cancel()
+            retireActiveToken("Session closed")
             withContext(NonCancellable) {
                 _session.value = null
                 client.disconnect() // never throws; closes transport + storage handle
                 bleTransport.shutdown()
-                Log.i(TAG, "Session closed: ${radio.address}")
+                Log.i(TAG, "Session closed ($clientInstanceId): ${radio.address}")
             }
         }
     }
 
-    private suspend fun trackConnectionState(client: RadioClient, radio: DiscoveredRadio, reconnecting: Boolean) {
+    private suspend fun trackConnectionState(
+        client: RadioClient,
+        radio: DiscoveredRadio,
+        device: BluetoothDevice,
+        clientInstanceId: String,
+        reconnecting: Boolean,
+        onConnectedTransition: () -> Unit,
+        onLinkLost: (String) -> Unit,
+    ) {
         var wasConnected = reconnecting
         client.connection.collect { state ->
-            Log.d(TAG, "SDK connection state: $state")
+            Log.d(TAG, "SDK connection state ($clientInstanceId, bonded=${device.bondState == BluetoothDevice.BOND_BONDED}): $state")
             fun progress(detail: String) {
                 _status.value = if (wasConnected) {
                     ConnectionStatus.Reconnecting(radio, detail)
@@ -279,19 +452,26 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) {
                 }
             }
             when (state) {
-                is ConnectionState.Connecting -> progress("BLE connect (attempt ${state.attempt})")
-                is ConnectionState.Configuring ->
+                is ConnectionState.Connecting -> {
+                    onLinkLost("Transport connecting (attempt ${state.attempt})")
+                    progress("BLE connect (attempt ${state.attempt})")
+                }
+                is ConnectionState.Configuring -> {
+                    onLinkLost("Handshake configuring (${state.phase})")
                     progress("Meshtastic handshake ${state.phase} (${(state.progress * 100).toInt()}%)")
+                }
                 is ConnectionState.Reconnecting -> {
                     Log.w(TAG, "Link lost, SDK reconnecting (attempt ${state.attempt}): ${state.cause.message}")
+                    onLinkLost("Link lost, reconnecting (attempt ${state.attempt})")
                     wasConnected = true
                     progress("Link lost, reconnecting (attempt ${state.attempt})")
                 }
                 ConnectionState.Connected -> {
                     wasConnected = true
+                    onConnectedTransition()
                     _status.value = ConnectionStatus.Connected(radio)
                 }
-                ConnectionState.Disconnected -> Unit // handled by runSession / connectLoop
+                ConnectionState.Disconnected -> onLinkLost("Transport disconnected")
             }
         }
     }

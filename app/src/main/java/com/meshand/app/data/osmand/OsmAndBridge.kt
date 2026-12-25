@@ -121,8 +121,9 @@ class OsmAndBridge(context: Context) {
     /** Connected radio info (ChUtil %, Tx airtime %) for the OsmAnd HUD widgets. */
     @Volatile private var latestRadioInfo: RadioInfo? = null
 
-    /** Active geofence boundary and predictive fans rendered via GPX. */
+    /** Active geofence boundary, roster, and predictive fans rendered via GPX. */
     @Volatile private var latestBoundary: GeofenceBoundary? = null
+    @Volatile private var latestRoster: com.meshand.app.domain.geofence.FleetRoster? = null
     @Volatile private var latestFans: Map<Long, PredictiveFan> = emptyMap()
 
     /** Pin point ids OsmAnd currently has; only touched on [binderDispatcher]. */
@@ -334,6 +335,11 @@ class OsmAndBridge(context: Context) {
 
     fun updateGeofenceBoundary(boundary: GeofenceBoundary?) {
         latestBoundary = boundary
+        if (packageName != null) syncRequests.trySend(Unit)
+    }
+
+    fun updateRoster(roster: com.meshand.app.domain.geofence.FleetRoster?) {
+        latestRoster = roster
         if (packageName != null) syncRequests.trySend(Unit)
     }
 
@@ -549,11 +555,11 @@ class OsmAndBridge(context: Context) {
      * when an update fails. Runs on [binderDispatcher].
      */
     private fun pushTeamEntryPoints(svc: IOsmAndAidlInterface, nodes: List<MeshNode>, now: Instant) {
-        val teamSpec = OsmAndMapper.teamWidgetSpec(nodes, latestRadioInfo, now)
+        val teamSpec = OsmAndMapper.teamWidgetSpec(nodes, latestRadioInfo, now, roster = latestRoster)
         val widget = AMapWidget(
             WIDGET_ID,
             TEAM_ICON, // menu icon (OsmAnd drawable name)
-            "Meshander team", // title in OsmAnd's widget settings
+            "Bloodhound team", // title in OsmAnd's widget settings
             TEAM_ICON, // widget icon, day
             TEAM_ICON, // widget icon, night
             teamSpec.text,
@@ -569,7 +575,7 @@ class OsmAndBridge(context: Context) {
         val chUtilWidget = AMapWidget(
             WIDGET_CHUTIL_ID,
             TEAM_ICON,
-            "Meshander ChUtil",
+            "Bloodhound ChUtil",
             TEAM_ICON,
             TEAM_ICON,
             chUtilSpec.text,
@@ -582,7 +588,7 @@ class OsmAndBridge(context: Context) {
             Log.i(TAG, "ChUtil widget added: $added")
         }
         if (!navDrawerRegistered) {
-            val item = NavDrawerItem("Meshander team", TeamActivity.DEEP_LINK, TEAM_ICON)
+            val item = NavDrawerItem("Bloodhound team", TeamActivity.DEEP_LINK, TEAM_ICON)
             navDrawerRegistered = svc.setNavDrawerItems(SetNavDrawerItemsParams(appContext.packageName, listOf(item)))
             Log.i(TAG, "Team menu item registered: $navDrawerRegistered")
         }
@@ -668,7 +674,9 @@ class OsmAndBridge(context: Context) {
                     .filter { name ->
                         TRAIL_FILE_PREFIXES.any { name.startsWith(it) } ||
                             name.startsWith(OsmAndFanRenderer.FAN_FILE_PREFIX) ||
-                            name == OsmAndFanRenderer.GEOFENCE_FILE_NAME
+                            name.startsWith("MeshAnd fan - ") ||
+                            name == OsmAndFanRenderer.GEOFENCE_FILE_NAME ||
+                            name == "MeshAnd geofence.gpx"
                     }
                     .forEach {
                         Log.i(TAG, "Removing leftover GPX file $it")
@@ -870,7 +878,7 @@ class OsmAndBridge(context: Context) {
         val OSMAND_PACKAGES = listOf("net.osmand.plus", "net.osmand", "net.osmand.dev", "net.osmand.huawei")
 
         const val LAYER_ID = "meshand_nodes"
-        const val LAYER_NAME = "Meshtastic nodes"
+        const val LAYER_NAME = "Bloodhound nodes"
 
         /** Just below OsmAnd's own "my location" layer (6.0), above favourites (4.0). */
         const val LAYER_Z_ORDER = 5.5f
@@ -883,7 +891,7 @@ class OsmAndBridge(context: Context) {
         const val TEAM_ICON = "ic_action_group2"
 
         const val PINS_LAYER_ID = "meshand_pins"
-        const val PINS_LAYER_NAME = "MeshAnd pins"
+        const val PINS_LAYER_NAME = "Bloodhound pins"
 
         /** Just under the team layer, so a teammate standing on a pin stays tappable. */
         const val PINS_LAYER_Z_ORDER = 5.4f
@@ -901,10 +909,10 @@ class OsmAndBridge(context: Context) {
         const val REMOVE_ICON = "ic_action_delete_dark"
 
         /** Trail tracks are written to OsmAnd's tracks folder under this name prefix. */
-        const val TRAIL_FILE_PREFIX = "MeshAnd trail - "
+        const val TRAIL_FILE_PREFIX = "Bloodhound trail - "
 
         /** Current and earlier prefixes, so leftover files from older builds are cleaned up too. */
-        val TRAIL_FILE_PREFIXES = listOf(TRAIL_FILE_PREFIX, "meshand-trail-")
+        val TRAIL_FILE_PREFIXES = listOf(TRAIL_FILE_PREFIX, "MeshAnd trail - ", "meshand-trail-")
         val TRAIL_FOLLOW_UP_DELAY = 3.seconds
 
         /** OsmAnd routing profile key used for "Navigate" to a teammate. */

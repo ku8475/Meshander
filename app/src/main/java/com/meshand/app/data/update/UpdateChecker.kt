@@ -84,7 +84,7 @@ class UpdateChecker(private val settings: AppSettings, private val scope: Corout
             connection.connectTimeout = 10_000
             connection.readTimeout = 10_000
             connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent", "Meshander/${BuildConfig.VERSION_NAME}")
+            connection.setRequestProperty("User-Agent", "Bloodhound/${BuildConfig.VERSION_NAME}")
             if (connection.responseCode != HttpURLConnection.HTTP_OK) {
                 Log.i(TAG, "Update check: GitHub answered HTTP ${connection.responseCode}")
                 null

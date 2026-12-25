@@ -80,7 +80,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data
                     android:host="team"
-                    android:scheme="meshander" />
+                    android:scheme="bloodhound" />
             </intent-filter>
         </activity>
 
@@ -98,7 +98,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Share target: OsmAnd → tap a place or track → Share → "Meshander geofence". -->
+        <!-- Share target: OsmAnd → tap a place or track → Share → "Bloodhound geofence". -->
         <activity
             android:name=".ui.geofence.ShareGeofenceActivity"
             android:excludeFromRecents="true"
