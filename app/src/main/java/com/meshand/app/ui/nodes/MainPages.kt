@@ -461,7 +461,6 @@ fun NodesPage(
     hiddenNodeCount: Int,
     osmAndShowing: Boolean,
     onShowOnOsmAnd: (MeshNode) -> Unit,
-    onMessage: (MeshNode) -> Unit,
     geofenceStates: Map<Long, NodeGeofenceState> = emptyMap(),
     enduranceStates: Map<Long, FlightEnduranceState> = emptyMap(),
     onLaunchTag: (Long) -> Unit = {},
@@ -509,7 +508,6 @@ fun NodesPage(
                 node,
                 now,
                 onShowOnOsmAnd = if (osmAndShowing && node.hasPosition) ({ onShowOnOsmAnd(node) }) else null,
-                onMessage = if (node.isOwnNode) null else ({ onMessage(node) }),
                 geofenceState = geofenceStates[node.id],
                 enduranceState = enduranceStates[node.id],
                 onLaunchTag = { onLaunchTag(node.id) },
@@ -525,7 +523,6 @@ private fun NodeCard(
     node: MeshNode,
     now: Instant,
     onShowOnOsmAnd: (() -> Unit)?,
-    onMessage: (() -> Unit)?,
     geofenceState: NodeGeofenceState?,
     enduranceState: FlightEnduranceState?,
     onLaunchTag: () -> Unit,
@@ -577,7 +574,6 @@ private fun NodeCard(
             Field("SNR", node.snr?.let { String.format(Locale.US, "%.1f dB", it) } ?: "—")
             Field("Last heard", node.lastSeen?.let { formatAgo(Duration.between(it, now).seconds) } ?: "never")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (onMessage != null) OutlinedButton(onClick = onMessage) { Text("Message") }
                 if (onShowOnOsmAnd != null) TextButton(onClick = onShowOnOsmAnd) { Text("Show on OsmAnd") }
                 if (!node.isOwnNode) {
                     if (enduranceState?.launchTime != null) {

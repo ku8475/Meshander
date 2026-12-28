@@ -87,9 +87,6 @@ class PinRepository(
             }
         }
         scope.launch {
-            client.session.collectLatest { session -> session?.packets?.collect(::onPacket) }
-        }
-        scope.launch {
             while (true) {
                 delay(10 * 60_000L)
                 val cutoff = Instant.now().minus(KEEP_FOR)
@@ -98,7 +95,7 @@ class PinRepository(
         }
     }
 
-    private fun onPacket(packet: MeshPacket) {
+    internal fun onPrivateText(packet: MeshPacket) {
         val text = packet.asText() ?: return
         val parsed = PinText.parseMessage(text) ?: return
         val from = MeshtasticMapper.nodeNumToLong(packet.from)
@@ -123,7 +120,7 @@ class PinRepository(
      */
     fun send(latitude: Double, longitude: Double, name: String?): String? {
         val session = client.session.value
-        if (session == null || client.status.value !is ConnectionStatus.Connected) {
+        if (session == null || !client.isPrivateSession(session) || client.status.value !is ConnectionStatus.Connected) {
             return "MeshAnd isn't connected to your radio."
         }
         val text = PinText.format(latitude, longitude, name)

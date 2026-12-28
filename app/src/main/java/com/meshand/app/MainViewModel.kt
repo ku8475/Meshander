@@ -53,7 +53,6 @@ data class UiState(
     val status: ConnectionStatus = ConnectionStatus.Disconnected,
     val radios: List<DiscoveredRadio> = emptyList(),
     val nodes: List<MeshNode> = emptyList(),
-    val filterByService: Boolean = true,
     val osmAnd: OsmAndStatus = OsmAndStatus.Off,
     /** Last radio, offered for one-tap reconnect while not connected. */
     val savedRadio: DiscoveredRadio? = null,
@@ -104,7 +103,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val osmAnd = graph.osmAnd
 
     private val environment = MutableStateFlow(EnvironmentState())
-    private val filterByService = MutableStateFlow(true)
 
     /** Chat, read straight from the repository (the screen state above is already wide). */
     val chatMessages: StateFlow<List<ChatMessage>> = graph.chat.messages
@@ -138,8 +136,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val allNodes: StateFlow<List<MeshNode>> = repository.nodes
 
     val uiState: StateFlow<UiState> = combine(
-        combine(environment, client.status, client.radios, repository.activeNodes, filterByService) { env, status, radios, nodes, filter ->
-            UiState(env, status, radios, nodes, filter)
+        combine(environment, client.status, client.radios, repository.activeNodes) { env, status, radios, nodes ->
+            UiState(env, status, radios, nodes)
         },
         osmAnd.status,
         client.activeRadio,
@@ -194,13 +192,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun setFilterByService(enabled: Boolean) {
-        filterByService.value = enabled
-    }
-
     fun startScan() {
         refreshEnvironment()
-        if (environment.value.allPermissionsGranted) client.startScan(filterByService.value)
+        if (environment.value.allPermissionsGranted) client.startScan()
     }
 
     fun stopScan() = client.stopScan()

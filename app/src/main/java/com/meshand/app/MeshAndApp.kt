@@ -64,7 +64,7 @@ class AppGraph(app: Application) {
     val settings = AppSettings(app)
     val store = LocalStore(app)
     val client = MeshtasticClient(app, settings)
-    val repository = NodeRepository(client, scope, store, useExternalIngress = true)
+    val repository = NodeRepository(client, scope, store)
     private val flightLogger = FlightLogger { level, message, error ->
         when (level) {
             'E' -> Log.e("Bloodhound/Flight", message, error)
@@ -129,8 +129,13 @@ class AppGraph(app: Application) {
 
     init {
         // Wire single-ingress radio callbacks BEFORE restoring or connecting.
-        client.rawPacketListener = repository::ingestLivePacket
-        client.nodeChangeListener = repository::ingestNodeChange
+        client.rawPacketListener = { packet, receivedAt ->
+            repository.ingestLivePacket(packet, receivedAt)
+            if (packet.decoded?.portnum == org.meshtastic.proto.PortNum.TEXT_MESSAGE_APP) {
+                chat.onPrivateText(packet)
+                pins.onPrivateText(packet)
+            }
+        }
         radioIngress.start()
         ContextCompat.registerReceiver(
             app,

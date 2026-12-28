@@ -51,7 +51,6 @@ import com.meshand.app.domain.PositionAge
 import com.meshand.app.domain.geofence.FlightEnduranceState
 import com.meshand.app.domain.geofence.GeofenceZoneState
 import com.meshand.app.domain.geofence.NodeGeofenceState
-import com.meshand.app.domain.model.ChatThread
 import com.meshand.app.domain.model.ConnectionStatus
 import com.meshand.app.domain.model.MeshNode
 import com.meshand.app.domain.model.OsmAndStatus
@@ -175,14 +174,6 @@ class TeamActivity : ComponentActivity() {
                                 enduranceStates = enduranceStates,
                                 onLaunchTag = { graph.geofence.launchTag(it.node.id) },
                                 onResetTagTimer = { graph.geofence.resetTagTimer(it.node.id) },
-                                onMessage = { member ->
-                                    startActivity(
-                                        Intent(this@TeamActivity, MainActivity::class.java)
-                                            .putExtra(MainActivity.EXTRA_OPEN_CHAT, ChatThread.Direct(member.node.id).key)
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                                    )
-                                    finish()
-                                },
                                 onOpenMeshAnd = openMeshAnd,
                             )
                             TeamPage.Pins -> PinsPage(
@@ -242,7 +233,6 @@ private fun TeamList(
     enduranceStates: Map<Long, FlightEnduranceState>,
     onLaunchTag: (TeamMember) -> Unit,
     onResetTagTimer: (TeamMember) -> Unit,
-    onMessage: (TeamMember) -> Unit,
     onOpenMeshAnd: () -> Unit,
 ) {
     LazyColumn(
@@ -292,7 +282,6 @@ private fun TeamList(
                 enduranceState = enduranceStates[member.node.id],
                 onLaunchTag = { onLaunchTag(member) },
                 onResetTagTimer = { onResetTagTimer(member) },
-                onMessage = { onMessage(member) },
             )
         }
     }
@@ -316,7 +305,6 @@ private fun MemberCard(
     enduranceState: FlightEnduranceState?,
     onLaunchTag: () -> Unit,
     onResetTagTimer: () -> Unit,
-    onMessage: () -> Unit,
 ) {
     val node = member.node
     val isOutside = geofenceState?.zoneState == GeofenceZoneState.OUTSIDE
@@ -359,13 +347,6 @@ private fun MemberCard(
                 )
             }
             member.distanceMeters?.let { DistanceBadge(it) }
-            IconButton(onClick = onMessage) {
-                Icon(
-                    painterResource(R.drawable.ic_chat),
-                    contentDescription = "Message ${node.longName ?: node.shortName ?: node.nodeIdHex}",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
         }
         val canGo = osmAndReady && node.hasPosition
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

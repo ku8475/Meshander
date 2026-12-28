@@ -4,13 +4,9 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.os.SystemClock
 import android.util.Log
-import androidx.core.content.ContextCompat
 import com.juul.kable.Peripheral
 import com.juul.kable.PlatformAdvertisement
 import com.juul.kable.Scanner
@@ -25,7 +21,6 @@ import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import org.meshtastic.proto.MeshPacket
-import org.meshtastic.sdk.NodeChange
 import org.meshtastic.sdk.asPosition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,11 +30,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -80,8 +74,15 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
     @Volatile
     var rawPacketListener: ((MeshPacket, Instant) -> Unit)? = null
 
-    @Volatile
-    var nodeChangeListener: ((NodeChange) -> Unit)? = null
+    private val networkPrefs = appContext.getSharedPreferences("private_mesh", Context.MODE_PRIVATE)
+    private val mesh = PrivateMesh(
+        readPin = { networkPrefs.getString("network", null) },
+        storePin = { networkPrefs.edit().putString("network", it).commit() },
+    )
+
+    fun isPrivateSession(client: RadioClient): Boolean =
+        _session.value === client && client.connection.value == ConnectionState.Connected &&
+            mesh.matches(client.channels.value)
 
     override fun addListener(listener: (RadioTransportEvent) -> Unit) {
         radioListeners.addIfAbsent(listener)
@@ -103,12 +104,9 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
     private val _radios = MutableStateFlow<List<DiscoveredRadio>>(emptyList())
     val radios: StateFlow<List<DiscoveredRadio>> = _radios.asStateFlow()
 
-    /** The SDK client for the current connection attempt/session, or null when idle. */
+    /** Only a verified private session is visible to app consumers. */
     private val _session = MutableStateFlow<RadioClient?>(null)
     val session: StateFlow<RadioClient?> = _session.asStateFlow()
-
-    /** One in-memory NodeDB store for the app's lifetime (keyed per radio by the SDK). */
-    private val storage = InMemoryStorageProvider()
 
     private var scanJob: Job? = null
     private var connectJob: Job? = null
@@ -117,11 +115,8 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
 
     // ── Scanning ───────────────────────────────────────────────────────────
 
-    /**
-     * Scans for [SCAN_DURATION]. With [filterByService] (default) only devices advertising the
-     * Meshtastic service UUID are reported; disable it to debug radios that don't advertise it.
-     */
-    fun startScan(filterByService: Boolean = true) {
+    /** Only previously paired Meshtastic receivers are candidates for setup. */
+    fun startScan() {
         if (scanJob?.isActive == true || _activeRadio.value != null) return
         if (!isBluetoothEnabled()) {
             _status.value = ConnectionStatus.Error("Bluetooth is off")
@@ -129,12 +124,10 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
         }
         _radios.value = emptyList()
         _status.value = ConnectionStatus.Scanning
-        Log.i(TAG, "BLE scan started (filterByService=$filterByService, ${SCAN_DURATION})")
+        Log.i(TAG, "BLE scan started (${SCAN_DURATION})")
 
         val scanner = Scanner {
-            if (filterByService) {
-                filters { match { services = listOf(BleConstants.MESH_SERVICE_UUID) } }
-            }
+            filters { match { services = listOf(BleConstants.MESH_SERVICE_UUID) } }
         }
         scanJob = scope.launch {
             try {
@@ -161,6 +154,7 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
     }
 
     private fun onAdvertisement(ad: PlatformAdvertisement) {
+        if (ad.bondState != PlatformAdvertisement.BondState.Bonded) return
         val radio = DiscoveredRadio(
             name = ad.name ?: ad.peripheralName,
             address = ad.address,
@@ -185,17 +179,25 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
     val activeRadio: StateFlow<DiscoveredRadio?> = _activeRadio.asStateFlow()
 
     /** The radio from the last session (persisted), for reconnecting without a scan. */
-    val savedRadio: DiscoveredRadio? get() = settings.savedRadio
+    private fun bonded(address: String): Boolean = runCatching {
+        adapter?.getRemoteDevice(address)?.bondState == BluetoothDevice.BOND_BONDED
+    }.getOrDefault(false)
+
+    val savedRadio: DiscoveredRadio? get() = settings.savedRadio?.takeIf { bonded(it.address) }
 
     /** On app start: reconnect to the saved radio unless the user explicitly disconnected. */
     fun connectSavedIfWanted() {
-        val radio = settings.savedRadio ?: return
+        val radio = savedRadio ?: return
         if (!settings.autoConnect || _activeRadio.value != null) return
         Log.i(TAG, "Auto-connecting to saved radio ${radio.address}")
         connect(radio)
     }
 
     fun connect(radio: DiscoveredRadio) {
+        if (!bonded(radio.address)) {
+            _status.value = ConnectionStatus.Error("Pair your Pocket in Android Bluetooth settings first.")
+            return
+        }
         if (_activeRadio.value?.address == radio.address && connectJob?.isActive == true) {
             Log.w(TAG, "Connect ignored: already connecting/connected to ${radio.address}")
             return
@@ -224,7 +226,7 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
     }
 
     /**
-     * Keeps [radio] connected until [disconnect]. The SDK auto-reconnects short link drops itself;
+     * Keeps [radio] connected until [disconnect]. Each link creates a new SDK client;
      * this loop covers the initial connection (e.g. radio off or out of range at app start) and
      * sessions the SDK gives up on, retrying with backoff.
      */
@@ -237,12 +239,16 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
             return
         }
         Log.i(TAG, "Connection attempt: ${radio.name} ${radio.address}")
-        _status.value = ConnectionStatus.Connecting(radio, "Pairing (check the radio's screen for a PIN)")
-        ensureBonded(device)
+        _status.value = ConnectionStatus.Connecting(radio, "Checking paired Pocket")
 
         var everConnected = false
         var failures = 0
         while (true) {
+            if (!bonded(radio.address)) {
+                _activeRadio.value = null
+                _status.value = ConnectionStatus.Error("Pocket pairing lost. Pair it again in Android Bluetooth settings.")
+                return
+            }
             val outcome = runSession(radio, device, reconnecting = everConnected)
             if (outcome.connected) {
                 everConnected = true
@@ -269,36 +275,22 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
         val bleTransport = BleTransport(Peripheral(device), address = radio.address)
         val client = RadioClient.Builder()
             .transport(bleTransport)
-            .storage(storage) // shared across sessions, so a reconnect starts from the known NodeDB
+            .storage(InMemoryStorageProvider()) // no previous connection's cached channel configuration
             .logger(LogcatLogSink)
             // Read-only toward the radio: don't push the phone's clock on connect.
             .autoSyncTimeOnConnect(false)
             // Optional config-only handshake to bypass Stage 2 (NodeDB download) when it stalls.
             .skipNodeDb(settings.skipNodeDb.value)
-            // Short link drops (walked out of range, radio rebooted) are retried by the SDK.
-            .autoReconnect(enabled = true, initialBackoff = 2.seconds, maxBackoff = 30.seconds)
+            // The outer retry loop rebuilds the SDK and rechecks the channel on every connection.
+            .autoReconnect(enabled = false, initialBackoff = 2.seconds, maxBackoff = 30.seconds)
             .build()
         val clientInstanceId = "client-${clientSeq.incrementAndGet()}"
         val ingressTracker = RadioIngressTracker(clientInstanceId = clientInstanceId, transportAddress = radio.address)
         var ownNodeJob: Job? = null
 
-        fun emitCacheNode(info: org.meshtastic.proto.NodeInfo) {
-            val pos = info.position
-            emitRadioEvent(
-                RadioTransportEvent.CacheNodeObserved(
-                    clientInstanceId = clientInstanceId,
-                    nodeId = MeshtasticFlightMapper.canonicalNodeId(info.num),
-                    shortName = info.user?.short_name?.takeIf { it.isNotBlank() },
-                    longName = info.user?.long_name?.takeIf { it.isNotBlank() },
-                    latitude = pos?.let(MeshtasticMapper::latitudeOf),
-                    longitude = pos?.let(MeshtasticMapper::longitudeOf),
-                    gpsFixTimeSec = pos?.timestamp?.takeIf { it != 0 }?.let { it.toLong() and 0xFFFF_FFFFL },
-                    receivedAtUtc = System.currentTimeMillis(),
-                ),
-            )
-        }
-
         fun retireActiveToken(reason: String) {
+            mesh.close()
+            _session.value = null
             val retiring = ingressTracker.retireActive() ?: return
             ownNodeJob?.cancel()
             ownNodeJob = null
@@ -315,25 +307,13 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
         }
 
         Log.i(TAG, "Meshtastic SDK RadioClient initialized ($clientInstanceId) for ${radio.address}")
-        _session.value = client
-
-        // Single ingress for NodeDB updates (forwarded to NodeRepository + flight cache discovery).
-        val nodesJob = scope.launch {
-            client.nodes.collect { change ->
-                nodeChangeListener?.invoke(change)
-                when (change) {
-                    is NodeChange.Snapshot -> change.nodes.values.forEach(::emitCacheNode)
-                    is NodeChange.Added -> emitCacheNode(change.node)
-                    is NodeChange.Updated -> emitCacheNode(change.node)
-                    else -> Unit
-                }
-            }
-        }
-
         // Single ingress for live/buffered packets; captures the immutable ConnectionHandle AND
         // classifies buffered pre-connect / ambiguous packets AT CALLBACK SOURCE.
         val packetsJob = scope.launch {
             client.packets.collect { packet ->
+                if (!isPrivateSession(client) || !mesh.accepts(client.channels.value, packet) ||
+                    device.bondState != BluetoothDevice.BOND_BONDED || _activeRadio.value?.address != radio.address
+                ) return@collect
                 val rxUtc = System.currentTimeMillis()
                 val rxElapsed = SystemClock.elapsedRealtime()
                 val pos = if (packet.decoded?.portnum == org.meshtastic.proto.PortNum.POSITION_APP) {
@@ -342,6 +322,7 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
                 val rxTimeSec = packet.rx_time?.takeIf { it != 0 }?.let { it.toLong() and 0xFFFF_FFFFL }
                 val gpsFixTimeSec = pos?.timestamp?.takeIf { it != 0 }?.let { it.toLong() and 0xFFFF_FFFFL }
                 val captured = ingressTracker.capturePacket(rxTimeSec, gpsFixTimeSec, rxElapsed)
+                if (captured.bufferedUncertain || !captured.isLiveSessionCallback) return@collect
                 rawPacketListener?.invoke(packet, Instant.ofEpochMilli(rxUtc))
                 val event = try {
                     MeshtasticFlightMapper.toPacketReceived(
@@ -370,7 +351,7 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
                 clientInstanceId = clientInstanceId,
                 reconnecting = reconnecting,
                 onConnectedTransition = {
-                    retireActiveToken("Superseded by new connection")
+                    _session.value = client
                     val nowUtc = System.currentTimeMillis()
                     val nowElapsed = SystemClock.elapsedRealtime()
                     val boundHandle = ingressTracker.onConnected(nowUtc, nowElapsed)
@@ -421,7 +402,6 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
         } finally {
             stateJob.cancel()
             packetsJob.cancel()
-            nodesJob.cancel()
             retireActiveToken("Session closed")
             withContext(NonCancellable) {
                 _session.value = null
@@ -442,7 +422,8 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
         onLinkLost: (String) -> Unit,
     ) {
         var wasConnected = reconnecting
-        client.connection.collect { state ->
+        // Do not expose an SDK session or signal receiver coverage until the private primary is verified.
+        client.connection.combine(client.channels) { state, channels -> state to channels }.collect { (state, channels) ->
             Log.d(TAG, "SDK connection state ($clientInstanceId, bonded=${device.bondState == BluetoothDevice.BOND_BONDED}): $state")
             fun progress(detail: String) {
                 _status.value = if (wasConnected) {
@@ -467,6 +448,15 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
                     progress("Link lost, reconnecting (attempt ${state.attempt})")
                 }
                 ConnectionState.Connected -> {
+                    if (client.connection.value != ConnectionState.Connected || client.channels.value != channels) return@collect
+                    if (_session.value === client && mesh.matches(channels) && bonded(radio.address)) return@collect
+                    onLinkLost("Rechecking private network")
+                    if (!bonded(radio.address) || !mesh.open(channels)) {
+                        _status.value = ConnectionStatus.Error(
+                            "Private network blocked. Check pairing and primary BLOODHOUND channel 0 with the same private 32-byte key.",
+                        )
+                        return@collect
+                    }
                     wasConnected = true
                     onConnectedTransition()
                     _status.value = ConnectionStatus.Connected(radio)
@@ -481,57 +471,8 @@ class MeshtasticClient(context: Context, private val settings: AppSettings) : Ra
         _status.value = ConnectionStatus.Error(message)
     }
 
-    // ── Bonding ────────────────────────────────────────────────────────────
-
-    /**
-     * Meshtastic radios (unless set to NO_PIN) protect their GATT characteristics with an
-     * encrypted/authenticated link, so the phone must be bonded first. A radio with a screen
-     * (T-Beam Supreme) shows a random 6-digit PIN that the user types into Android's dialog.
-     *
-     * If bonding fails we still try to connect: a NO_PIN radio works without a bond, and the
-     * SDK will surface a clear GATT error otherwise.
-     */
-    private suspend fun ensureBonded(device: BluetoothDevice) {
-        if (device.bondState == BluetoothDevice.BOND_BONDED) {
-            Log.i(TAG, "Already bonded with ${device.address}")
-            return
-        }
-        Log.i(TAG, "Bonding with ${device.address} (enter the PIN shown on the radio)")
-        val bondStates = callbackFlow {
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    @Suppress("DEPRECATION")
-                    val d: BluetoothDevice? = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                    if (d?.address == device.address) {
-                        trySend(intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE))
-                    }
-                }
-            }
-            ContextCompat.registerReceiver(
-                appContext,
-                receiver,
-                IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED),
-                ContextCompat.RECEIVER_EXPORTED,
-            )
-            if (!device.createBond()) {
-                Log.w(TAG, "createBond() returned false for ${device.address}")
-                trySend(device.bondState.takeIf { it == BluetoothDevice.BOND_BONDED } ?: BluetoothDevice.BOND_NONE)
-            }
-            awaitClose { appContext.unregisterReceiver(receiver) }
-        }
-        val result = withTimeoutOrNull(BOND_TIMEOUT) {
-            bondStates.first { it == BluetoothDevice.BOND_BONDED || it == BluetoothDevice.BOND_NONE }
-        }
-        when (result) {
-            BluetoothDevice.BOND_BONDED -> Log.i(TAG, "Bonded with ${device.address}")
-            null -> Log.w(TAG, "Bonding timed out after $BOND_TIMEOUT; trying to connect anyway")
-            else -> Log.w(TAG, "Bonding failed or was cancelled; trying to connect anyway (works only if radio uses NO_PIN)")
-        }
-    }
-
     companion object {
         val SCAN_DURATION = 15.seconds
-        val BOND_TIMEOUT = 90.seconds
         val RETRY_BASE = 5.seconds
         val RETRY_MAX = 60.seconds
     }

@@ -41,7 +41,6 @@ fun ConnectionScreen(
     onRequestPermissions: () -> Unit,
     onStartScan: () -> Unit,
     onStopScan: () -> Unit,
-    onFilterChange: (Boolean) -> Unit,
     onConnect: (DiscoveredRadio) -> Unit,
     onCancel: () -> Unit,
     skipNodeDb: Boolean = false,
@@ -88,6 +87,7 @@ fun ConnectionScreen(
             is ConnectionStatus.Error -> item {
                 SectionCard(title = "Couldn't connect") {
                     HintText(status.message, color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(onClick = onCancel) { Text("Disconnect") }
                 }
             }
             else -> Unit
@@ -120,15 +120,8 @@ fun ConnectionScreen(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) { Text("Scan for radios") }
                 }
-                Row(
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .toggleable(state.filterByService, enabled = !scanning, role = Role.Checkbox, onValueChange = onFilterChange),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = state.filterByService, onCheckedChange = null, enabled = !scanning)
-                    Text("Meshtastic radios only", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 8.dp))
-                }
+                HintText("Pair your Pocket in Android Bluetooth settings first. Only paired Meshtastic radios appear here.")
+                HintText("Private BLOODHOUND only. Tags appear after their first private broadcast.")
                 Row(
                     Modifier
                         .heightIn(min = 48.dp)

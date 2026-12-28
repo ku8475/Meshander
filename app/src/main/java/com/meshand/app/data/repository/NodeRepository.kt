@@ -12,7 +12,6 @@ import com.meshand.app.domain.model.MeshNode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,11 +26,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.meshtastic.proto.MeshPacket
-import org.meshtastic.proto.NodeInfo
 import org.meshtastic.proto.PortNum
-import org.meshtastic.sdk.NodeChange
-import org.meshtastic.sdk.NodeField
-import org.meshtastic.sdk.RadioClient
 import java.time.Instant
 
 private const val TAG = "Bloodhound"
@@ -55,9 +50,8 @@ class NodeRepository(
     client: MeshtasticClient,
     scope: CoroutineScope,
     private val store: LocalStore? = null,
-    useExternalIngress: Boolean = false,
 ) {
-    private val baseNodes = MutableStateFlow<Map<Long, MeshNode>>(emptyMap())
+    private val ownRadio = MutableStateFlow<MeshNode?>(null)
     private val liveUpdates = MutableStateFlow<Map<Long, LiveUpdate>>(emptyMap())
     private val _ownNodeId = MutableStateFlow<Long?>(null)
     val ownNodeId: StateFlow<Long?> = _ownNodeId.asStateFlow()
@@ -76,7 +70,8 @@ class NodeRepository(
 
     /** All known nodes, most recently heard first. */
     val nodes: StateFlow<List<MeshNode>> =
-        combine(baseNodes, liveUpdates, _ownNodeId) { base, live, own ->
+        combine(ownRadio, liveUpdates, _ownNodeId) { radio, live, own ->
+            val base = radio?.let { mapOf(it.id to it) }.orEmpty()
             (base.keys + live.keys).map { id -> MeshtasticMapper.merge(id, base[id], live[id], own) }
                 .sortedWith(compareByDescending<MeshNode> { it.isOwnNode }.thenByDescending { it.lastSeen })
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -111,7 +106,7 @@ class NodeRepository(
             client.activeRadio.collect { radio ->
                 if (radio != null && lastRadioAddress != null && radio.address != lastRadioAddress) {
                     Log.i(TAG, "Different radio selected; clearing node list")
-                    baseNodes.value = emptyMap()
+                    ownRadio.value = null
                     liveUpdates.value = emptyMap()
                     _ownNodeId.value = null
                 }
@@ -120,24 +115,12 @@ class NodeRepository(
         }
         scope.launch {
             client.session.collectLatest { session ->
-                if (session != null) observe(session, observePacketsAndNodes = !useExternalIngress)
-            }
-        }
-    }
-
-    private suspend fun observe(session: RadioClient, observePacketsAndNodes: Boolean) = coroutineScope {
-        launch {
-            session.ownNode.collect { info ->
-                if (info != null) _ownNodeId.value = MeshtasticMapper.nodeNumToLong(info.num)
-            }
-        }
-        if (observePacketsAndNodes) {
-            launch {
-                session.nodes.collect(::ingestNodeChange)
-            }
-            launch {
-                session.packets.collect { packet ->
-                    ingestLivePacket(packet, Instant.now())
+                // The radio's peer cache mixes networks. Only the local receiver may come from the SDK.
+                session?.ownNode?.collect { info ->
+                    if (info != null && client.isPrivateSession(session)) {
+                        _ownNodeId.value = MeshtasticMapper.nodeNumToLong(info.num)
+                        ownRadio.value = MeshtasticMapper.toMeshNode(info, ownNodeNum = info.num)
+                    }
                 }
             }
         }
@@ -219,9 +202,6 @@ class NodeRepository(
         }
     }
 
-    /** Single-ingress entry point for NodeDB updates from [MeshtasticClient]. */
-    fun ingestNodeChange(change: NodeChange) = onNodeChange(change)
-
     private fun enqueueJournalLine(update: LiveUpdate, rejectReason: String) {
         if (store == null) return
         val line = listOf(
@@ -242,51 +222,6 @@ class NodeRepository(
         if (!journalChannel.trySend(line).isSuccess) {
             _pipelineStats.update { it.copy(journalWriteFailures = it.journalWriteFailures + 1) }
         }
-    }
-
-    private fun onNodeChange(change: NodeChange) {
-        when (change) {
-            is NodeChange.Snapshot -> {
-                if (change.nodes.isEmpty()) {
-                    Log.d(TAG, "Empty NodeDB snapshot ignored (session starting)")
-                    return
-                }
-                val mapped = change.nodes.values.mapNotNull(::mapSafely).associateBy { it.id }
-                Log.i(TAG, "NodeDB received: ${change.nodes.size} node(s), ${mapped.values.count { it.hasPosition }} with position")
-                baseNodes.value = mapped
-            }
-            is NodeChange.Added -> {
-                val node = mapSafely(change.node) ?: return
-                Log.i(TAG, "Node added: ${node.nodeIdHex} ${node.longName ?: ""}")
-                baseNodes.update { it + (node.id to node) }
-            }
-            is NodeChange.Updated -> {
-                val node = mapSafely(change.node) ?: return
-                if (NodeField.Position in change.changed) {
-                    Log.i(TAG, "Position update received (NodeDB): ${node.nodeIdHex} lat=${node.latitude} lon=${node.longitude}")
-                } else {
-                    Log.d(TAG, "Node updated: ${node.nodeIdHex} fields=${change.changed}")
-                }
-                baseNodes.update { it + (node.id to node) }
-            }
-            is NodeChange.Removed -> {
-                val id = MeshtasticMapper.nodeNumToLong(change.nodeId.raw)
-                Log.i(TAG, "Node removed: !%08x".format(id))
-                baseNodes.update { it - id }
-                liveUpdates.update { it - id }
-            }
-            is NodeChange.WentOffline ->
-                Log.d(TAG, "Node offline: !%08x".format(MeshtasticMapper.nodeNumToLong(change.nodeId.raw)))
-            is NodeChange.CameOnline ->
-                Log.d(TAG, "Node online: !%08x".format(MeshtasticMapper.nodeNumToLong(change.nodeId.raw)))
-        }
-    }
-
-    private fun mapSafely(info: NodeInfo): MeshNode? = try {
-        MeshtasticMapper.toMeshNode(info, ownNodeNum = null)
-    } catch (e: Exception) {
-        Log.w(TAG, "Failed to map NodeInfo num=0x${info.num.toUInt().toString(16)}", e)
-        null
     }
 
     companion object {

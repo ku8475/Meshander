@@ -52,7 +52,7 @@ private const val TAG = "MeshAnd"
 class PhoneGpsFeeder(
     context: Context,
     settings: AppSettings,
-    client: MeshtasticClient,
+    private val client: MeshtasticClient,
     scope: CoroutineScope,
 ) {
     private val appContext = context.applicationContext
@@ -101,6 +101,7 @@ class PhoneGpsFeeder(
             val ageMs = (SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos) / 1_000_000
             val accuracy = if (fix.hasAccuracy()) fix.accuracy else null
             if (!PhonePosition.isUsable(accuracy, ageMs, lastSentAt, now)) return@collect
+            if (!client.isPrivateSession(session)) return@collect
             val own = session.ownNode.value?.num ?: return@collect
             val position = PhonePosition.build(
                 latitude = fix.latitude,

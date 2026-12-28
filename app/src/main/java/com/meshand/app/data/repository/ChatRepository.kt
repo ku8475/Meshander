@@ -39,10 +39,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.meshtastic.proto.Channel
 import org.meshtastic.proto.MeshPacket
 import org.meshtastic.sdk.ChannelIndex
-import org.meshtastic.sdk.ConfigBundle
 import org.meshtastic.sdk.MeshtasticException
 import org.meshtastic.sdk.NodeId
 import org.meshtastic.sdk.SendState
@@ -95,7 +93,6 @@ class ChatRepository(
                 }
                 // Keep anything that arrived while loading.
                 _messages.update { current -> restored.filter { r -> current.none { it.id == r.id } } + current }
-                _channels.update { current -> current.ifEmpty { saved.channels } }
             }
             // Save changes from now on, at most every half second (a burst of messages is one write).
             combine(_messages, _channels, StoreCodec::Chat).drop(1).collectLatest { chat ->
@@ -104,33 +101,17 @@ class ChatRepository(
             }
         }
         scope.launch {
-            client.session.collectLatest { session -> session?.packets?.collect(::onPacket) }
-        }
-        scope.launch {
-            client.session.collectLatest { session ->
-                session ?: return@collectLatest
-                combine(session.channels, session.configBundle, ::toChatChannels).collect { list ->
-                    if (!list.isNullOrEmpty()) _channels.value = list
-                }
+            client.session.collect { session ->
+                _channels.value = if (session == null) emptyList() else listOf(ChatChannel(0, "BLOODHOUND"))
             }
         }
-    }
-
-    /** Only names and slots are read; keys and settings stay in the SDK. */
-    private fun toChatChannels(channels: List<Channel>?, bundle: ConfigBundle?): List<ChatChannel>? {
-        val lora = bundle?.configs?.firstNotNullOfOrNull { it.lora }
-        val preset = lora?.takeIf { it.use_preset }?.let { ChatRules.presetName(it.modem_preset.name) }
-        return channels
-            ?.filter { it.role != Channel.Role.DISABLED && it.index in 0..ChannelIndex.MAX_CHANNEL_INDEX }
-            ?.map { ChatChannel(it.index, ChatRules.channelName(it.index, it.settings?.name.orEmpty(), preset)) }
-            ?.sortedBy { it.index }
     }
 
     private fun ownNodeId(): Long? =
         nodes.value.firstOrNull { it.isOwnNode }?.id
             ?: client.session.value?.ownNode?.value?.num?.let(MeshtasticMapper::nodeNumToLong)
 
-    private fun onPacket(packet: MeshPacket) {
+    internal fun onPrivateText(packet: MeshPacket) {
         val text = packet.asText() ?: return
         if (PinText.parseMessage(text) != null) return
         val from = MeshtasticMapper.nodeNumToLong(packet.from)
@@ -163,14 +144,12 @@ class ChatRepository(
             return "Too long: ${ChatRules.bytesUsed(clean)} of ${ChatRules.MAX_TEXT_BYTES} bytes."
         }
         val session = client.session.value
-        if (session == null || client.status.value !is ConnectionStatus.Connected) {
+        if (session == null || !client.isPrivateSession(session) || client.status.value !is ConnectionStatus.Connected) {
             return "MeshAnd isn't connected to your radio."
         }
-        val (to, channel) = when (thread) {
-            is ChatThread.Channel -> NodeId.BROADCAST to thread.index
-            // Node numbers are uint32; toInt() keeps the same 32 bits.
-            is ChatThread.Direct -> NodeId(thread.nodeId.toInt()) to ChatRules.replyChannel(_messages.value, thread.nodeId)
-        }
+        if (thread !is ChatThread.Channel || thread.index != 0) return "Private channel broadcasts only."
+        val channel = 0
+        val to = NodeId.BROADCAST
         val handle = try {
             session.sendText(clean, to = to, channel = ChannelIndex(channel))
         } catch (e: MeshtasticException) {

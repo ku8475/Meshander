@@ -291,7 +291,7 @@ class MainActivity : ComponentActivity() {
                 var showWaveManageDialog by remember { mutableStateOf(false) }
                 // The open conversation on the Chat tab (ChatThread.key), or null for the list.
                 var chatKey by rememberSaveable { mutableStateOf<String?>(null) }
-                val chatThread = chatKey?.let(ChatThread::fromKey)
+                val chatThread = chatKey?.let(ChatThread::fromKey)?.takeIf { it == ChatThread.Channel(0) }
                 val inConversation = !showFlights && tab == Tab.Chat && chatThread != null
                 var confirmDelete by remember { mutableStateOf(false) }
                 LaunchedEffect(pendingChat) {
@@ -452,7 +452,6 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onStartScan = viewModel::startScan,
                                     onStopScan = viewModel::stopScan,
-                                    onFilterChange = viewModel::setFilterByService,
                                     onConnect = viewModel::connect,
                                     onCancel = viewModel::disconnect,
                                     skipNodeDb = skipNodeDb,
@@ -466,7 +465,6 @@ class MainActivity : ComponentActivity() {
                                 hiddenNodeCount = state.hiddenNodeCount,
                                 osmAndShowing = osmAndShowing,
                                 onShowOnOsmAnd = viewModel::showOnOsmAnd,
-                                onMessage = { openChat(ChatThread.Direct(it.id)) },
                                 geofenceStates = geofenceStates,
                                 enduranceStates = enduranceStates,
                                 onLaunchTag = viewModel::launchTag,

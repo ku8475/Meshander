@@ -17,14 +17,14 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.bloodhound.app"
+        applicationId = "com.bloodhound.app.privateonly"
         // Android 7.0. The Meshtastic SDK AARs declare minSdk 26, but their bytecode only uses
         // APIs available on 24 (BLE goes through Kable, minSdk 21); see the manifest override.
         minSdk = 24
         targetSdk = 36
         // versionName is what people see (first public release: 0.1.0). versionCode is an internal
         // counter that must go up with every APK handed out.
-        versionCode = 13
+        versionCode = 14
         versionName = "0.5.2"
     }
 
@@ -41,8 +41,8 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".bh07b"
-            versionNameSuffix = "-bh07b-bench"
+            applicationIdSuffix = ".bench"
+            versionNameSuffix = "-private-bench"
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
