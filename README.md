@@ -1,5 +1,9 @@
 # Bloodhound Private | Android bench build
 
+**[Download Bloodhound Private for Android](https://github.com/ku8475/Meshander/raw/refs/heads/bloodhound/private-only/Bloodhound-Private-bench.apk)** · Debug-signed ground-test APK · Android 7 or newer
+
+SHA-256 `b86207788829b98cb551d4d3dbd1f6dabc62a58198427eba16337acffd1e5722`
+
 This branch adds private-network filtering to the [Beta 2 recovery build](https://github.com/ku8475/Meshander/tree/v0.5.2-beta.2). It is a separate ground-test app, `com.bloodhound.app.privateonly.bench`, version `0.5.2-private-bench` (14). It starts with empty local data. Keep previous apps closed so only this client connects to the Pocket and updates OsmAnd.
 
 ## Connect to the private network
