@@ -135,6 +135,17 @@
             android:exported="true"
             tools:ignore="ExportedContentProvider" />
 
+        <!-- Read-only temporary GPX recovery exports for Android Sharesheet / Quick Share. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.recoveryexport"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/recovery_export_paths" />
+        </provider>
+
         <service
             android:name=".service.MeshConnectionService"
             android:exported="false"

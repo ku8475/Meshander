@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.meshand.app.domain.recovery.RecoveryQrSnapshotCodec
+import com.meshand.app.domain.recovery.RecoveryReviewSnapshot
 import java.time.Instant
 import java.time.format.DateTimeParseException
 
@@ -49,9 +51,13 @@ internal fun RecoveryPane(
     onBack: (() -> Unit)? = null,
     onExceptions: (() -> Unit)? = null,
     onWarningVisible: (incidentKey: String, source: String) -> Unit = { _, _ -> },
+    recoveryExportHandler: RecoveryExportHandler? = null,
 ) {
     var editing by rememberSaveable(tag.target?.flightId) { mutableStateOf<LaunchEdit?>(null) }
     var landingEdit by rememberSaveable(tag.target?.flightId) { mutableStateOf<LandingEdit?>(null) }
+    var qrSnapshot by rememberSaveable(tag.rowKey, stateSaver = RecoveryQrSnapshotSaver) {
+        mutableStateOf<RecoveryReviewSnapshot?>(null)
+    }
     val actionsEnabled = state.actionsEnabled && state.pendingWrites == 0
 
     LazyColumn(
@@ -114,6 +120,16 @@ internal fun RecoveryPane(
                 EvidenceBlock(heading, fix, state.at)
             }
             tag.priorFix?.let { EvidenceBlock("Prior evidence · reference only", it, state.at) }
+        }
+        item(key = "__recovery_handoff__") {
+            RecoveryHandoffSection(
+                state = state,
+                tag = tag,
+                handler = recoveryExportHandler,
+                onOpenQr = { snapshot ->
+                    qrSnapshot = snapshot
+                },
+            )
         }
         val target = tag.target
         if (target != null) item(key = "__actions__") {
@@ -183,6 +199,21 @@ internal fun RecoveryPane(
             onIntent(it)
             landingEdit = null
         }
+    }
+    val activeQrSnapshot = RecoveryQrSnapshotCodec.restoreForTag(qrSnapshot, tag)
+    LaunchedEffect(qrSnapshot, activeQrSnapshot) {
+        if (qrSnapshot != null && activeQrSnapshot == null) {
+            qrSnapshot = null
+        }
+    }
+    if (activeQrSnapshot != null) {
+        RecoveryQrDialog(
+            initialSnapshot = activeQrSnapshot,
+            latestState = state,
+            handler = recoveryExportHandler,
+            onSnapshotRefreshed = { qrSnapshot = it },
+            onDismiss = { qrSnapshot = null },
+        )
     }
 }
 

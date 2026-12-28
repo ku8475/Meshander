@@ -240,6 +240,9 @@ fun FlightsLiveHost(
             deepLinkNotice = deepLinkNotice,
         )
     }
+    val recoveryExportHandler = rememberAndroidRecoveryExportHandler(
+        latestStateProvider = viewModel::currentFlightsDisplay,
+    )
 
     // Route cold & warm notification deep links only after recovery completes.
     LaunchedEffect(pendingDeepLink, flightState.lifecycle, flightState.recoveryInProgress, display.tags.size) {
@@ -306,6 +309,7 @@ fun FlightsLiveHost(
             onWarningVisible = { incidentKey, source ->
                 viewModel.recordFlightAlertVisible(incidentKey, viewModel.flightNowUtcMs(), source)
             },
+            recoveryExportHandler = recoveryExportHandler,
         )
     }
 

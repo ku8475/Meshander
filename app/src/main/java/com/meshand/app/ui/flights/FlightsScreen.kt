@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -29,11 +31,13 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -47,6 +51,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.meshand.app.domain.recovery.MAX_RECOVERY_EXPORT_TAGS
+import com.meshand.app.domain.recovery.RecoveryBatchResult
+import com.meshand.app.domain.recovery.RecoveryEligibility
+import com.meshand.app.domain.recovery.RecoveryExporter
+import com.meshand.app.domain.recovery.RecoveryReviewSnapshot
 import kotlinx.coroutines.flow.distinctUntilChanged
 import java.time.Instant
 
@@ -75,6 +84,7 @@ fun FlightsScreen(
     navigationRequest: FlightNavigationRequest? = null,
     onNavigationConsumed: () -> Unit = {},
     onWarningVisible: (incidentKey: String, source: String) -> Unit = { _, _ -> },
+    recoveryExportHandler: RecoveryExportHandler? = null,
 ) {
     var departures by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(navigationRequest?.nonce) {
@@ -118,6 +128,7 @@ fun FlightsScreen(
                         navigationRequest = navigationRequest,
                         onNavigationConsumed = onNavigationConsumed,
                         onWarningVisible = onWarningVisible,
+                        recoveryExportHandler = recoveryExportHandler,
                     )
                 }
             }
@@ -125,6 +136,7 @@ fun FlightsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MonitorPane(
     state: FlightsDisplay,
@@ -133,13 +145,18 @@ private fun MonitorPane(
     navigationRequest: FlightNavigationRequest?,
     onNavigationConsumed: () -> Unit,
     onWarningVisible: (incidentKey: String, source: String) -> Unit,
+    recoveryExportHandler: RecoveryExportHandler?,
 ) {
     if (state.flightListMissing) {
         LazyColumn(
             modifier = modifier.fillMaxWidth(),
             contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item { FlightsOverview(state) }
+            item {
+                Attention("Recovery export unavailable: no flight list loaded on this station.")
+            }
         }
         return
     }
@@ -147,8 +164,18 @@ private fun MonitorPane(
     var selectedRowKey by rememberSaveable { mutableStateOf<String?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var exceptionsOnly by rememberSaveable { mutableStateOf(false) }
+    var selectingForRecovery by rememberSaveable { mutableStateOf(false) }
+    var selectedRecoveryKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var batchSelectionError by remember { mutableStateOf<String?>(null) }
+    var batchReviewSnapshot by remember { mutableStateOf<RecoveryReviewSnapshot?>(null) }
+    val selectedRecoveryKeySet = selectedRecoveryKeys.toSet()
+    val selectedNodeIds = selectedRecoveryKeys.mapNotNullTo(HashSet()) { key ->
+        key.substringBefore('|').takeIf { it.isNotEmpty() }
+    }
     val listState = rememberLazyListState()
     val rows = state.findTags(query, exceptionsOnly)
+    val visibleRowKeys = rows.mapTo(HashSet()) { it.rowKey }
+    val hiddenSelectedCount = selectedRecoveryKeySet.count { it !in visibleRowKeys }
     val activeExceptions = state.activeExceptions
     val exceptions = activeExceptions.size
 
@@ -219,14 +246,93 @@ private fun MonitorPane(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            FilterChip(
-                                selected = exceptionsOnly,
-                                onClick = {
-                                    exceptionsOnly = !exceptionsOnly
-                                    query = ""
-                                },
-                                label = { Text("Exceptions ($exceptions)") },
-                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FilterChip(
+                                    selected = exceptionsOnly,
+                                    onClick = {
+                                        exceptionsOnly = !exceptionsOnly
+                                        query = ""
+                                    },
+                                    label = { Text("Exceptions ($exceptions)") },
+                                )
+                                if (!selectingForRecovery) {
+                                    OutlinedButton(onClick = {
+                                        selectingForRecovery = true
+                                        selectedRecoveryKeys = arrayListOf()
+                                        batchSelectionError = null
+                                    }) {
+                                        Text("Select for recovery")
+                                    }
+                                }
+                            }
+                            if (selectingForRecovery) {
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    ),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            buildString {
+                                                append("Selected: ${selectedRecoveryKeySet.size} / $MAX_RECOVERY_EXPORT_TAGS")
+                                                if (hiddenSelectedCount > 0) {
+                                                    append(" ($hiddenSelectedCount hidden by filter)")
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                        )
+                                        Text(
+                                            "Check exact flights for one GPX file. Selections stay kept through sorting and filtering.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                        batchSelectionError?.let { Attention(it) }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Button(
+                                                enabled = selectedRecoveryKeySet.isNotEmpty(),
+                                                onClick = {
+                                                    val targets = selectedRecoveryKeys.mapNotNull(::parseRecoveryKey)
+                                                    when (val result = RecoveryExporter.createBatchReview(state, targets)) {
+                                                        is RecoveryBatchResult.Ready -> {
+                                                            batchSelectionError = null
+                                                            batchReviewSnapshot = result.snapshot
+                                                        }
+                                                        is RecoveryBatchResult.Invalid -> {
+                                                            batchSelectionError = result.reasons.joinToString("\n")
+                                                        }
+                                                    }
+                                                },
+                                            ) {
+                                                Text("Share GPX (${selectedRecoveryKeySet.size})")
+                                            }
+                                            OutlinedButton(
+                                                enabled = selectedRecoveryKeySet.isNotEmpty(),
+                                                onClick = {
+                                                    selectedRecoveryKeys = arrayListOf()
+                                                    batchSelectionError = null
+                                                },
+                                            ) {
+                                                Text("Clear")
+                                            }
+                                            TextButton(onClick = {
+                                                selectingForRecovery = false
+                                                selectedRecoveryKeys = arrayListOf()
+                                                batchSelectionError = null
+                                            }) {
+                                                Text("Cancel")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     if (rows.isEmpty()) item(key = "__empty__") {
@@ -241,9 +347,47 @@ private fun MonitorPane(
                         )
                     }
                     items(rows, key = { it.rowKey }) { tag ->
-                        TagRow(tag, tag.rowKey == selected?.rowKey, state.at) {
-                            selectedRowKey = tag.rowKey
+                        val eligibility = if (selectingForRecovery) RecoveryExporter.evaluateSingle(state, tag) else null
+                        val targetKey = tag.target?.let { "${it.nodeId}|${it.flightId}" }
+                        val checked = targetKey != null && targetKey in selectedRecoveryKeySet
+                        val ineligibleReason = (eligibility as? RecoveryEligibility.Ineligible)?.reason
+                        val duplicateNodeSelected = !checked && tag.id in selectedNodeIds
+                        val atLimit = !checked && selectedRecoveryKeySet.size >= MAX_RECOVERY_EXPORT_TAGS
+                        val canToggle = checked || (
+                            eligibility is RecoveryEligibility.Eligible &&
+                                targetKey != null &&
+                                !duplicateNodeSelected &&
+                                !atLimit
+                            )
+                        val rowReason = when {
+                            ineligibleReason != null -> ineligibleReason
+                            duplicateNodeSelected -> "Another flight for ${tag.id} is already selected"
+                            atLimit -> "Maximum $MAX_RECOVERY_EXPORT_TAGS distinct tags selected"
+                            else -> null
                         }
+                        TagRow(
+                            tag = tag,
+                            selected = tag.rowKey == selected?.rowKey,
+                            at = state.at,
+                            selectionMode = selectingForRecovery,
+                            checked = checked,
+                            selectionEnabled = canToggle,
+                            ineligibleReason = rowReason,
+                            onClick = {
+                                if (selectingForRecovery) {
+                                    if (targetKey != null && canToggle) {
+                                        val next = LinkedHashSet(selectedRecoveryKeys)
+                                        if (checked) next.remove(targetKey) else next.add(targetKey)
+                                        selectedRecoveryKeys = ArrayList(next)
+                                        batchSelectionError = null
+                                    } else if (rowReason != null) {
+                                        batchSelectionError = "${tag.label} ${tag.id}: $rowReason"
+                                    }
+                                } else {
+                                    selectedRowKey = tag.rowKey
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -263,6 +407,7 @@ private fun MonitorPane(
                                 tag = selected,
                                 onIntent = onIntent,
                                 onWarningVisible = onWarningVisible,
+                                recoveryExportHandler = recoveryExportHandler,
                             )
                         }
                     }
@@ -284,10 +429,25 @@ private fun MonitorPane(
                             query = ""
                         },
                         onWarningVisible = onWarningVisible,
+                        recoveryExportHandler = recoveryExportHandler,
                     )
                 }
             }
         }
+    }
+
+    val reviewSnapshot = batchReviewSnapshot
+    if (reviewSnapshot != null) {
+        RecoveryBatchReviewDialog(
+            initialSnapshot = reviewSnapshot,
+            latestState = state,
+            handler = recoveryExportHandler,
+            onReselect = {
+                batchReviewSnapshot = null
+                selectingForRecovery = true
+            },
+            onDismiss = { batchReviewSnapshot = null },
+        )
     }
 }
 
@@ -409,16 +569,45 @@ private fun Metric(value: String, label: String, modifier: Modifier = Modifier) 
     }
 }
 
+private fun parseRecoveryKey(key: String): FlightTarget? {
+    val sep = key.indexOf('|')
+    if (sep <= 0 || sep >= key.lastIndex) return null
+    val nodeId = key.substring(0, sep)
+    val flightId = key.substring(sep + 1)
+    return FlightTarget(nodeId, flightId)
+}
+
 @Composable
-private fun TagRow(tag: TagDisplay, selected: Boolean, at: Instant, onClick: () -> Unit) {
+private fun TagRow(
+    tag: TagDisplay,
+    selected: Boolean,
+    at: Instant,
+    selectionMode: Boolean = false,
+    checked: Boolean = false,
+    selectionEnabled: Boolean = true,
+    ineligibleReason: String? = null,
+    onClick: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val background = when {
-        selected -> colors.secondaryContainer
+        selectionMode && checked -> colors.secondaryContainer
+        selected && !selectionMode -> colors.secondaryContainer
         tag.needsAttention -> colors.errorContainer
         else -> colors.surfaceContainerLowest
     }
     Surface(color = background, shape = MaterialTheme.shapes.medium) {
         ListItem(
+            leadingContent = if (selectionMode) {
+                {
+                    Checkbox(
+                        checked = checked,
+                        enabled = selectionEnabled,
+                        onCheckedChange = null,
+                    )
+                }
+            } else {
+                null
+            },
             headlineContent = {
                 Text("${tag.label}  ${tag.id}", style = MaterialTheme.typography.titleMedium)
             },
@@ -437,22 +626,28 @@ private fun TagRow(tag: TagDisplay, selected: Boolean, at: Instant, onClick: () 
                         tag.endSummary?.let { Text(it) }
                     }
                     tag.target?.let { Text("Flight ${it.flightId}", style = MaterialTheme.typography.bodySmall) }
+                    if (selectionMode && ineligibleReason != null && !checked) {
+                        Text(ineligibleReason, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             colors = ListItemDefaults.colors(
                 containerColor = background,
                 headlineColor = when {
-                    selected -> colors.onSecondaryContainer
+                    (selectionMode && checked) || (!selectionMode && selected) -> colors.onSecondaryContainer
                     tag.needsAttention -> colors.onErrorContainer
                     else -> colors.onSurface
                 },
                 supportingColor = when {
-                    selected -> colors.onSecondaryContainer
+                    (selectionMode && checked) || (!selectionMode && selected) -> colors.onSecondaryContainer
                     tag.needsAttention -> colors.onErrorContainer
                     else -> colors.onSurfaceVariant
                 },
             ),
-            modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+            modifier = Modifier.clickable(
+                role = if (selectionMode) Role.Checkbox else Role.Button,
+                onClick = onClick,
+            ),
         )
     }
 }

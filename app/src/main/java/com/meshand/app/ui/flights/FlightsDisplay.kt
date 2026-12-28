@@ -32,6 +32,9 @@ data class MeasuredFix(
     val decimalPlaces: Int = 7,
     val sourceLabel: String = "LIVE",
     val isReferenceOnly: Boolean = false,
+    val observationId: String? = null,
+    val groundSpeedMps: Double? = null,
+    val groundTrackDeg: Double? = null,
 ) {
     val coordinates: String
         get() = String.format(Locale.ROOT, "%+.${decimalPlaces}f, %+.${decimalPlaces}f", latitude, longitude)
@@ -99,6 +102,7 @@ data class TagDisplay(
     val actionNote: String? = null,
     val isUncertain: Boolean = false,
     val endSummary: String? = null,
+    val isDisputed: Boolean = false,
 ) {
     val rowKey: String get() = target?.flightId?.let { "$id|$it" } ?: id
     val isOpen: Boolean get() = phase == TagPhase.OPEN
@@ -220,6 +224,7 @@ data class FlightsDisplay(
     val archivingPendingMarker: Boolean = false,
     val canArchivePendingMarker: Boolean = false,
     val flightListMissing: Boolean = false,
+    val hasRealWave: Boolean = true,
 ) {
     val openCount: Int get() = tags.count { it.isOpen }
     val freshCount: Int get() = tags.count { it.isOpen && it.fixAge == FixAge.FRESH }

@@ -126,7 +126,9 @@ object FlightsDisplayMapper {
         }
 
         val combinedOverCapacity = overCapacityWarning ?: departures.overCapacityWarning
-        val measuredInsideCount = snap?.measuredInside?.size ?: 0
+        val measuredInsideCount = if (snap == null) 0 else tags.count {
+            it.isOpen && it.fixAge == FixAge.FRESH && it.id in snap.measuredInside
+        }
         val stagedCount = snap?.staged?.size ?: 0
         val stagedReadyCount = snap?.ready?.size ?: 0
         val landedCount = snap?.landed?.size ?: 0
@@ -181,6 +183,10 @@ object FlightsDisplayMapper {
                 !adapterForWave.hasPendingCommit && adapterForWave.markerFault?.unreadable == true,
             flightListMissing = controller.plannedRole.name == "OBSERVER" && !recovering &&
                 snap != null && snap.selectedRoster.isEmpty() && snap.flights.isEmpty(),
+            hasRealWave = controller.lifecycle == WaveLifecycleState.ACTIVE &&
+                !controller.waveId.isNullOrBlank() &&
+                !controller.stationId.isNullOrBlank() &&
+                snap != null,
         )
     }
 
@@ -246,7 +252,8 @@ object FlightsDisplayMapper {
                 when {
                     currentObs == null -> FixAge.NO_FIX
                     currentObs.measuredAt == null || currentObs.invalidGpsTime -> FixAge.UNAVAILABLE
-                    node in snap.fresh -> FixAge.FRESH
+                    // The calibrated clock can cross expiry before the deadline worker publishes.
+                    // Never upgrade a stale snapshot. Recheck a fresh one at display/export time.
                     node in snap.stale -> FixAge.STALE
                     else -> {
                         val ageMs = nowUtcMs - currentObs.measuredAt
@@ -330,6 +337,7 @@ object FlightsDisplayMapper {
                 actionNote = actionNote,
                 isUncertain = nodeUncertain,
                 endSummary = endSummary,
+                isDisputed = node in snap.disputed,
             )
         }
     }
@@ -552,6 +560,7 @@ object FlightsDisplayMapper {
             decimalPlaces = 7,
             sourceLabel = source.name,
             isReferenceOnly = isReferenceOnly,
+            observationId = id,
         )
     }
 

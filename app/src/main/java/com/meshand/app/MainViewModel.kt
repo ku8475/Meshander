@@ -14,6 +14,8 @@ import com.meshand.app.domain.flightlog.ActionResult
 import com.meshand.app.domain.geofence.FleetRoster
 import com.meshand.app.ui.flights.FlightIntent
 import com.meshand.app.ui.flights.FlightNotificationTarget
+import com.meshand.app.ui.flights.FlightsDisplay
+import com.meshand.app.ui.flights.FlightsDisplayMapper
 import java.util.concurrent.CompletableFuture
 import com.meshand.app.domain.geofence.FlightEnduranceState
 import com.meshand.app.domain.geofence.GeofenceBoundary
@@ -304,6 +306,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) = graph.flightController.confirmAuthority(uncertain, operatorId, role, term)
 
     fun flightNowUtcMs(): Long = graph.flightController.calibratedClock.nowUtcMs()
+
+    /** Builds a live, thread-safe [FlightsDisplay] directly from current process state and calibrated clock. */
+    fun currentFlightsDisplay(): FlightsDisplay = FlightsDisplayMapper.map(
+        controller = flightState.value,
+        nowUtcMs = flightNowUtcMs(),
+        adapter = flightsAdapterState.value,
+        discoveredNodes = allNodes.value,
+    )
 
     fun existingFlightWaveKeys(): Set<String> = graph.flightWaveRegistry.listExistingWaveKeys()
 

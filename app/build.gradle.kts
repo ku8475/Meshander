@@ -41,8 +41,8 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".bh04c"
-            versionNameSuffix = "-bench"
+            applicationIdSuffix = ".bh07b"
+            versionNameSuffix = "-bh07b-bench"
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
@@ -90,5 +90,10 @@ dependencies {
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
+    // Local offline QR encoder (io.nayuki:qrcodegen, MIT license, zero transitive deps).
+    implementation(libs.nayuki.qrcodegen)
+
     testImplementation(libs.junit)
+    // Independent QR decoder for unit tests only (com.google.zxing:core, Apache-2.0 license).
+    testImplementation(libs.zxing.core)
 }

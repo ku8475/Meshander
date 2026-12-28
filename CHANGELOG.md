@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.2-beta.2
+
+**Two-tag ground trial only.** Bloodhound 0.5.2 Beta 2 is the BH-07B Android bench build. The APK is debug-signed and uses the separate package `com.bloodhound.app.bh07b`, version `0.5.2-bh07b-bench` (13), so it installs side-by-side alongside Beta 1 (`com.bloodhound.app.bh04c`).
+
+- Adds BH-07 recovery export (single- and multi-tag GPX 1.1 save/share, offline QR handoff, coordinate copy) with BH-07A revalidation and QR superseding protections.
+- Fixes the BH-07B delayed-wake timing gap in `FlightsDisplayMapper` so display, Monitor counts, QR state, and GPX save/share recheck freshness against the calibrated clock and configured window even before a delayed deadline callback runs.
+- Verified offline on JDK 25 / SDK 37 / Gradle 9.8.0: 373/373 unit tests across 52 suites (zero exclusions).
+
+**Before testing** keep BH-06 as the baseline ground trial and keep both tags on the ground. Physical tablet, phone camera QR scanning (including dense QR), save-picker expiry across sleep/wake, 120 s / 30 s settings, offline Quick Share, and ATAK GPX import remain unverified until ground tested.
+
+Download `Bloodhound-BH07B-bench.apk`. Its SHA-256 is `26572dcd5504b3a4566db038d66cc44e5afdd83b44926a25949b342f9f1e1361`.
+
 ## 0.5.2-beta.1
 
 **Two-tag ground trial only.** Bloodhound 0.5.2 Beta 1 is the BH-04C Android bench build. The APK is debug-signed and uses the separate package `com.bloodhound.app.bh04c`, version `0.5.2-bench` (13).
